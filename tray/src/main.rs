@@ -8,6 +8,7 @@ use arthur_core::permissions::Confirmer;
 use arthur_core::tts::PiperTts;
 use arthur_core::vad::{capture_vad_utterance, extract_wake_command, VadConfig, WakeMatch};
 use arthur_core::voice::WhisperTranscriber;
+use arthur_core::watchers::{default_downloads_dir, SystemWatcher, WatcherConfig};
 use async_trait::async_trait;
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -15,6 +16,7 @@ use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
@@ -59,6 +61,7 @@ enum DaemonCommand {
     TriggerTalk,
     SetWakeWord(bool),
     SetTts(bool),
+    SetWatchers(bool),
     Shutdown,
 }
 
@@ -74,10 +77,12 @@ struct DaemonState {
     brain: Brain,
     transcriber: Option<Arc<WhisperTranscriber>>,
     tts: Option<Arc<PiperTts>>,
+    watcher: SystemWatcher,
     wake_words: Vec<String>,
     vad_config: VadConfig,
     tts_enabled: bool,
     wake_word_enabled: bool,
+    watchers_enabled: bool,
 }
 
 impl DaemonState {
@@ -151,6 +156,20 @@ impl DaemonState {
             Err(e) => warn!("Whisper transcription error: {}", e),
         }
     }
+
+    async fn check_watchers(&mut self, proxy: &EventLoopProxy<TrayUserEvent>) {
+        if !self.watchers_enabled {
+            return;
+        }
+        let alerts = self.watcher.poll();
+        for alert in alerts {
+            let short = alert.short_label();
+            let msg = alert.message();
+            info!("Proactive alert: {}", msg);
+            self.set_status(proxy, format!("Alert: {}", short));
+            self.respond(proxy, &msg).await;
+        }
+    }
 }
 
 fn spawn_daemon_worker(
@@ -199,10 +218,22 @@ fn spawn_daemon_worker(
                 }
             };
 
+            let watcher = SystemWatcher::new(WatcherConfig {
+                battery_threshold_percent: config.watcher_battery_threshold,
+                disk_min_free_gb: config.watcher_disk_min_gb,
+                downloads_dir: default_downloads_dir(),
+            });
+
+            let mut watcher_interval =
+                tokio::time::interval(Duration::from_secs(config.watcher_interval_secs.max(5)));
+            watcher_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            watcher_interval.tick().await; // consume initial immediate tick after baseline snapshot
+
             let mut state = DaemonState {
                 brain,
                 transcriber,
                 tts,
+                watcher,
                 wake_words: config.wake_words,
                 vad_config: VadConfig {
                     threshold: config.vad_threshold,
@@ -211,6 +242,7 @@ fn spawn_daemon_worker(
                 },
                 tts_enabled: true,
                 wake_word_enabled: false,
+                watchers_enabled: config.watcher_enabled,
             };
 
             state.set_status(&proxy, "Ready (Ctrl+Shift+Space)");
@@ -238,7 +270,14 @@ fn spawn_daemon_worker(
                                     Some(DaemonCommand::SetTts(enabled)) => {
                                         state.tts_enabled = enabled;
                                     }
+                                    Some(DaemonCommand::SetWatchers(enabled)) => {
+                                        state.watchers_enabled = enabled;
+                                    }
                                 }
+                            }
+                            _ = watcher_interval.tick(), if state.watchers_enabled => {
+                                cancel.store(true, Ordering::Relaxed);
+                                state.check_watchers(&proxy).await;
                             }
                             vad_res = capture_vad_utterance(vad_cfg, cancel_clone) => {
                                 if let Ok(audio) = vad_res {
@@ -272,11 +311,20 @@ fn spawn_daemon_worker(
                 }
 
                 state.set_status(&proxy, "Ready (Ctrl+Shift+Space)");
-                match cmd_rx.recv().await {
-                    Some(DaemonCommand::Shutdown) | None => break,
-                    Some(DaemonCommand::TriggerTalk) => state.handle_push_to_talk(&proxy).await,
-                    Some(DaemonCommand::SetWakeWord(enabled)) => state.wake_word_enabled = enabled,
-                    Some(DaemonCommand::SetTts(enabled)) => state.tts_enabled = enabled,
+                tokio::select! {
+                    biased;
+                    cmd_opt = cmd_rx.recv() => {
+                        match cmd_opt {
+                            Some(DaemonCommand::Shutdown) | None => break,
+                            Some(DaemonCommand::TriggerTalk) => state.handle_push_to_talk(&proxy).await,
+                            Some(DaemonCommand::SetWakeWord(enabled)) => state.wake_word_enabled = enabled,
+                            Some(DaemonCommand::SetTts(enabled)) => state.tts_enabled = enabled,
+                            Some(DaemonCommand::SetWatchers(enabled)) => state.watchers_enabled = enabled,
+                        }
+                    }
+                    _ = watcher_interval.tick(), if state.watchers_enabled => {
+                        state.check_watchers(&proxy).await;
+                    }
                 }
             }
         });
@@ -330,6 +378,7 @@ struct TrayApp {
     talk_item: MenuItem,
     wake_item: CheckMenuItem,
     tts_item: CheckMenuItem,
+    watchers_item: CheckMenuItem,
     quit_item: MenuItem,
     cmd_tx: mpsc::UnboundedSender<DaemonCommand>,
 }
@@ -378,6 +427,9 @@ impl ApplicationHandler<TrayUserEvent> for TrayApp {
                 } else if menu_ev.id == self.tts_item.id() {
                     let checked = self.tts_item.is_checked();
                     let _ = self.cmd_tx.send(DaemonCommand::SetTts(checked));
+                } else if menu_ev.id == self.watchers_item.id() {
+                    let checked = self.watchers_item.is_checked();
+                    let _ = self.cmd_tx.send(DaemonCommand::SetWatchers(checked));
                 } else if menu_ev.id == self.quit_item.id() {
                     let _ = self.cmd_tx.send(DaemonCommand::Shutdown);
                     event_loop.exit();
@@ -417,6 +469,12 @@ fn main() -> Result<()> {
     let talk_item = MenuItem::new("Talk Now (Ctrl+Shift+Space)", true, None);
     let wake_item = CheckMenuItem::new("Hands-Free Wake-Word (Hey Arthur)", true, false, None);
     let tts_item = CheckMenuItem::new("Voice Output (Piper TTS)", true, true, None);
+    let watchers_item = CheckMenuItem::new(
+        "Proactive Watchers (Battery / Disk / Downloads)",
+        true,
+        config.watcher_enabled,
+        None,
+    );
     let quit_item = MenuItem::new("Quit Arthur GPT", true, None);
 
     let tray_menu = Menu::new();
@@ -426,6 +484,7 @@ fn main() -> Result<()> {
         &talk_item,
         &wake_item,
         &tts_item,
+        &watchers_item,
         &PredefinedMenuItem::separator(),
         &quit_item,
     ])?;
@@ -454,6 +513,7 @@ fn main() -> Result<()> {
         talk_item,
         wake_item,
         tts_item,
+        watchers_item,
         quit_item,
         cmd_tx,
     };

@@ -16,3 +16,7 @@ piper_model_path = "C:\\arthur_antigravity_shi\\ai\\voice\\piper\\en_US-lessac-m
 wake_words = ["hey arthur", "ok arthur", "arthur", "hey author"]
 vad_threshold = 0.55
 vad_silence_ms = 900
+watcher_enabled = true
+watcher_interval_secs = 30
+watcher_battery_threshold = 20.0
+watcher_disk_min_gb = 10

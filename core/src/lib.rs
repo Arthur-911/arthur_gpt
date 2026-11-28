@@ -9,6 +9,7 @@ pub mod tools;
 pub mod tts;
 pub mod vad;
 pub mod voice;
+pub mod watchers;
 
 use crate::brain::Brain;
 use crate::config::Config;

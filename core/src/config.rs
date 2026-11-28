@@ -30,6 +30,14 @@ pub struct Config {
     pub vad_threshold: f32,
     #[serde(default = "default_vad_silence_ms")]
     pub vad_silence_ms: u64,
+    #[serde(default = "default_watcher_enabled")]
+    pub watcher_enabled: bool,
+    #[serde(default = "default_watcher_interval_secs")]
+    pub watcher_interval_secs: u64,
+    #[serde(default = "default_watcher_battery_threshold")]
+    pub watcher_battery_threshold: f32,
+    #[serde(default = "default_watcher_disk_min_gb")]
+    pub watcher_disk_min_gb: u64,
 }
 
 fn default_model() -> String {
@@ -85,6 +93,22 @@ fn default_vad_silence_ms() -> u64 {
     900
 }
 
+fn default_watcher_enabled() -> bool {
+    true
+}
+
+fn default_watcher_interval_secs() -> u64 {
+    30
+}
+
+fn default_watcher_battery_threshold() -> f32 {
+    20.0
+}
+
+fn default_watcher_disk_min_gb() -> u64 {
+    10
+}
+
 fn default_allowed_roots() -> Vec<PathBuf> {
     let mut roots = vec![PathBuf::from("C:\\arthur_antigravity_shi")];
     if let Ok(profile) = std::env::var("USERPROFILE") {
@@ -111,6 +135,10 @@ impl Default for Config {
             wake_words: default_wake_words(),
             vad_threshold: default_vad_threshold(),
             vad_silence_ms: default_vad_silence_ms(),
+            watcher_enabled: default_watcher_enabled(),
+            watcher_interval_secs: default_watcher_interval_secs(),
+            watcher_battery_threshold: default_watcher_battery_threshold(),
+            watcher_disk_min_gb: default_watcher_disk_min_gb(),
         }
     }
 }

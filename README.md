@@ -76,6 +76,7 @@ Arthur GPT addresses both issues by treating the LLM strictly as a tool selector
 - **File Reader (`read_text_file`):** Reads text files with safety limits (up to 32 KB) to prevent context window overflow.
 - **Local Vector Memory and RAG (`index_notes`, `search_notes`, `remember_fact`):** Incrementally indexes text, Markdown, and code files into SQLite, generates local vector embeddings via Ollama (`nomic-embed-text`), and retrieves relevant passages via hybrid cosine similarity (with automatic lexical fallback).
 - **System Telemetry (`disk_usage`, `list_processes`, `battery_status`):** Queries total and available disk capacity, top memory/CPU processes, and battery charging state/health.
+- **Proactive System Watchers (`watchers.rs`):** Background daemon monitors battery drain (`<= 20%`), low disk space (`< 10 GB`), and completed browser downloads (ignoring partial `.crdownload`/`.part`/`.tmp` files) with hysteresis deduplication.
 
 ### 3. Safety Guardrails
 - **Path Sandboxing:** Access is strictly bounded by `allowed_roots` defined in `config.toml`. Attempts to access unauthorized paths or escape via `..` are blocked before execution.
@@ -111,9 +112,9 @@ Arthur GPT addresses both issues by treating the LLM strictly as a tool selector
 ```
 
 The workspace is organized into three crates:
-* **`core` (Library):** The orchestrator (`brain.rs`), Ollama client (`llm.rs`), native tool implementations (`tools/`), sandbox checker (`sandbox.rs`), permission traits (`permissions.rs`), SQLite logger (`memory.rs`), local RAG vector store (`rag.rs`), Whisper STT (`voice.rs`), neural VAD & wake-word matcher (`vad.rs`), and Piper TTS (`tts.rs`).
+* **`core` (Library):** The orchestrator (`brain.rs`), Ollama client (`llm.rs`), native tool implementations (`tools/`), sandbox checker (`sandbox.rs`), permission traits (`permissions.rs`), SQLite logger (`memory.rs`), local RAG vector store (`rag.rs`), Whisper STT (`voice.rs`), neural VAD & wake-word matcher (`vad.rs`), Piper TTS (`tts.rs`), and proactive system watchers (`watchers.rs`).
 * **`cli` (Binary):** Terminal runner with command history, Push-to-Talk, hands-free wake-word loop, and spoken output.
-* **`tray` (Binary):** Background Windows system tray daemon with `Ctrl+Shift+Space` global hotkey, wake-word standby toggle, and native OS confirmation dialogs.
+* **`tray` (Binary):** Background Windows system tray daemon with `Ctrl+Shift+Space` global hotkey, wake-word standby toggle, proactive system alerts, and native OS confirmation dialogs.
 
 ---
 
@@ -165,6 +166,10 @@ piper_model_path = "C:\\arthur_antigravity_shi\\ai\\voice\\piper\\en_US-lessac-m
 wake_words = ["hey arthur", "ok arthur", "arthur", "hey author"]
 vad_threshold = 0.55
 vad_silence_ms = 900
+watcher_enabled = true
+watcher_interval_secs = 30
+watcher_battery_threshold = 20.0
+watcher_disk_min_gb = 10
 ```
 
 ### 4. Run Arthur GPT
@@ -218,6 +223,7 @@ On Windows, you can launch the terminal assistant using `run_arthur.bat` or the 
 - [x] **Phase 4: Wake-Word and Voice Activity Detection (VAD)** - Hands-free listening via `earshot` neural VAD and configurable wake phrases (`"Hey Arthur"`).
 - [x] **Phase 5: Background Daemon and System Tray** - System tray service (`tray-icon`) with `Ctrl+Shift+Space` global hotkey (`global-hotkey`), wake-word standby toggle, and native OS confirmation dialogs (`rfd`).
 - [x] **Phase 6: Local Vector Memory and RAG** - Incremental file indexing, SQLite vector storage, Ollama embeddings (`nomic-embed-text`), and hybrid cosine/lexical retrieval (`index_notes`, `search_notes`, `remember_fact`).
+- [x] **Phase 7: Proactive Watchers** - Background tray monitors for low battery, low disk space, and new completed downloads with cooldown/hysteresis deduplication.
 
 ---
 
