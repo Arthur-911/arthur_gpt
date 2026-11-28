@@ -30,6 +30,7 @@ starship-battery = "0.9"
 async-trait = "0.1"
 cpal = "0.18"
 whisper-rs = "0.16"
+earshot = "2"
 
 [dev-dependencies]
 tempfile = "3"

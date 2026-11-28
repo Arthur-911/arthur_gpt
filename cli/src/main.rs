@@ -3,6 +3,7 @@ use arthur_core::config::Config;
 use arthur_core::create_default_brain;
 use arthur_core::permissions::{Confirmer, InputSource, OutputSink};
 use arthur_core::tts::PiperTts;
+use arthur_core::vad::{capture_vad_utterance, extract_wake_command, VadConfig, WakeMatch};
 use arthur_core::voice::{RecordingHandle, WhisperTranscriber};
 use async_trait::async_trait;
 use rustyline::error::ReadlineError;
@@ -38,12 +39,21 @@ impl Confirmer for CliConfirmer {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputMode {
+    Text,
+    PushToTalk,
+    WakeWord,
+}
+
 pub struct CliInputSource {
     rl: Arc<Mutex<DefaultEditor>>,
     transcriber: Option<Arc<WhisperTranscriber>>,
-    voice_mode: bool,
+    mode: InputMode,
     speak_enabled: Arc<AtomicBool>,
     tts_available: bool,
+    wake_words: Vec<String>,
+    vad_config: VadConfig,
 }
 
 impl CliInputSource {
@@ -92,6 +102,90 @@ impl CliInputSource {
             Ok(Some(transcript))
         }
     }
+
+    async fn capture_wake_word_command(&mut self) -> Result<Option<String>> {
+        let Some(ref transcriber) = self.transcriber else {
+            println!("[Wake-Word] Unavailable without Whisper STT model; returning to text mode.");
+            self.mode = InputMode::Text;
+            return Ok(Some(String::new()));
+        };
+
+        println!(
+            "\n[Listening] Say \"{}\" followed by your request (or say \"stop listening\" / press Ctrl+C)...",
+            self.wake_words.first().map(String::as_str).unwrap_or("Hey Arthur")
+        );
+
+        loop {
+            let cancel_flag = Arc::new(AtomicBool::new(false));
+            let cancel_clone = Arc::clone(&cancel_flag);
+            let vad_cfg = self.vad_config.clone();
+
+            let audio_16k = tokio::select! {
+                res = capture_vad_utterance(vad_cfg, cancel_clone) => res?,
+                _ = tokio::signal::ctrl_c() => {
+                    cancel_flag.store(true, Ordering::Relaxed);
+                    return Ok(None);
+                }
+            };
+
+            if audio_16k.is_empty() {
+                continue;
+            }
+
+            let transcript = transcriber.transcribe(&audio_16k).await?;
+            if transcript.is_empty() {
+                continue;
+            }
+
+            match extract_wake_command(&transcript, &self.wake_words) {
+                WakeMatch::None => {
+                    println!("[Ignored] Heard: \"{}\" (no wake word)", transcript);
+                }
+                WakeMatch::WakeOnly => {
+                    println!("[Awake] Listening for your command...");
+                    let cancel_cmd = Arc::new(AtomicBool::new(false));
+                    let cancel_cmd_clone = Arc::clone(&cancel_cmd);
+                    let vad_cfg_cmd = self.vad_config.clone();
+
+                    let cmd_audio = tokio::select! {
+                        res = capture_vad_utterance(vad_cfg_cmd, cancel_cmd_clone) => res?,
+                        _ = tokio::signal::ctrl_c() => {
+                            cancel_cmd.store(true, Ordering::Relaxed);
+                            return Ok(None);
+                        }
+                    };
+
+                    if cmd_audio.is_empty() {
+                        continue;
+                    }
+                    let cmd_text = transcriber.transcribe(&cmd_audio).await?;
+                    if cmd_text.is_empty() {
+                        println!("[Awake] No command heard. Returning to wake-word standby.");
+                        continue;
+                    }
+
+                    if cmd_text.eq_ignore_ascii_case("stop listening") {
+                        self.mode = InputMode::Text;
+                        println!("Switched back to Text mode.");
+                        return Ok(Some(String::new()));
+                    }
+
+                    println!("You said: \"{}\"", cmd_text);
+                    return Ok(Some(cmd_text));
+                }
+                WakeMatch::Command(cmd) => {
+                    if cmd.eq_ignore_ascii_case("stop listening") {
+                        self.mode = InputMode::Text;
+                        println!("Switched back to Text mode.");
+                        return Ok(Some(String::new()));
+                    }
+
+                    println!("You said: \"{}\"", cmd);
+                    return Ok(Some(cmd));
+                }
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -108,7 +202,14 @@ impl InputSource for CliInputSource {
         }
 
         loop {
-            let prompt = if self.voice_mode && self.transcriber.is_some() {
+            if self.mode == InputMode::WakeWord {
+                match self.capture_wake_word_command().await? {
+                    Some(text) if text.is_empty() => continue,
+                    other => return Ok(other),
+                }
+            }
+
+            let prompt = if self.mode == InputMode::PushToTalk && self.transcriber.is_some() {
                 "\n[Voice Mode - Press ENTER to speak | or type /voice]: "
             } else {
                 "\nArthur GPT> "
@@ -128,9 +229,26 @@ impl InputSource for CliInputSource {
                             println!("[Voice] Whisper model not available; staying in text mode.");
                             continue;
                         }
-                        self.voice_mode = !self.voice_mode;
-                        let state = if self.voice_mode { "ON (Push-to-Talk)" } else { "OFF (Text)" };
+                        self.mode = if self.mode == InputMode::PushToTalk {
+                            InputMode::Text
+                        } else {
+                            InputMode::PushToTalk
+                        };
+                        let state = if self.mode == InputMode::PushToTalk {
+                            "ON (Push-to-Talk)"
+                        } else {
+                            "OFF (Text)"
+                        };
                         println!("Voice mode is now {}.", state);
+                        continue;
+                    }
+
+                    if trimmed.eq_ignore_ascii_case("/listen") {
+                        if self.transcriber.is_none() {
+                            println!("[Wake-Word] Whisper model not available; staying in text mode.");
+                            continue;
+                        }
+                        self.mode = InputMode::WakeWord;
                         continue;
                     }
 
@@ -156,7 +274,7 @@ impl InputSource for CliInputSource {
                     }
 
                     if trimmed.is_empty() {
-                        if self.voice_mode && self.transcriber.is_some() {
+                        if self.mode == InputMode::PushToTalk && self.transcriber.is_some() {
                             if let Some(text) = self.capture_voice_utterance().await? {
                                 if !text.is_empty() {
                                     return Ok(Some(text));
@@ -215,15 +333,18 @@ async fn main() -> Result<()> {
         .init();
 
     let args: Vec<String> = std::env::args().collect();
-    let start_in_voice_mode = args.iter().any(|a| a == "--voice" || a == "-v");
-    let start_with_tts = start_in_voice_mode || args.iter().any(|a| a == "--speak" || a == "-s");
+    let start_in_listen_mode = args.iter().any(|a| a == "--listen" || a == "-l");
+    let start_in_voice_mode = !start_in_listen_mode && args.iter().any(|a| a == "--voice" || a == "-v");
+    let start_with_tts = start_in_listen_mode
+        || start_in_voice_mode
+        || args.iter().any(|a| a == "--speak" || a == "-s");
 
     let config_path = Path::new("config.toml");
     let config = Config::load_or_default(config_path);
 
     println!("╔═══════════════════════════════════════════════════════════════════╗");
     println!("║                  ARTHUR GPT LOCAL PC ASSISTANT                    ║");
-    println!("║        Phase 3: Voice Input (Whisper) + Voice Output (Piper)      ║");
+    println!("║       Phase 4: Wake-Word + VAD + Whisper STT + Piper TTS          ║");
     println!("╚═══════════════════════════════════════════════════════════════════╝");
     println!("Model       : {}", config.model);
     println!("Ollama URL  : {}", config.ollama_url);
@@ -237,7 +358,7 @@ async fn main() -> Result<()> {
         println!("Loading Whisper STT model ({:?})...", config.whisper_model_path);
         match WhisperTranscriber::new(&config.whisper_model_path, &config.voice_language) {
             Ok(t) => {
-                println!("Voice STT   : Ready (type '/voice' to toggle Push-to-Talk, or '/talk' once)");
+                println!("Voice STT   : Ready (Whisper + earshot neural VAD)");
                 Some(Arc::new(t))
             }
             Err(e) => {
@@ -270,19 +391,36 @@ async fn main() -> Result<()> {
         None
     };
 
-    println!("Commands    : '/talk' (1x mic), '/voice' (toggle mic), '/speak' (toggle TTS), 'exit'");
+    println!("Commands    : '/talk' (1x mic), '/voice' (PTT), '/listen' (wake-word), '/speak' (TTS), 'exit'");
 
     let tts_available = tts.is_some();
     let speak_enabled = Arc::new(AtomicBool::new(start_with_tts && tts_available));
+
+    let initial_mode = if start_in_listen_mode && transcriber.is_some() {
+        InputMode::WakeWord
+    } else if start_in_voice_mode && transcriber.is_some() {
+        InputMode::PushToTalk
+    } else {
+        InputMode::Text
+    };
+
+    let wake_words = config.wake_words.clone();
+    let vad_config = VadConfig {
+        threshold: config.vad_threshold,
+        silence_ms: config.vad_silence_ms,
+        ..VadConfig::default()
+    };
 
     let mut brain = create_default_brain(config)?;
     let rl = Arc::new(Mutex::new(DefaultEditor::new()?));
     let mut input_source = CliInputSource {
         rl,
         transcriber,
-        voice_mode: start_in_voice_mode,
+        mode: initial_mode,
         speak_enabled: Arc::clone(&speak_enabled),
         tts_available,
+        wake_words,
+        vad_config,
     };
     let mut output_sink = CliOutputSink {
         tts,

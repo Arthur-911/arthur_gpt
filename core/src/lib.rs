@@ -6,6 +6,7 @@ pub mod permissions;
 pub mod sandbox;
 pub mod tools;
 pub mod tts;
+pub mod vad;
 pub mod voice;
 
 use crate::brain::Brain;

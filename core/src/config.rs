@@ -22,6 +22,12 @@ pub struct Config {
     pub piper_exe_path: PathBuf,
     #[serde(default = "default_piper_model_path")]
     pub piper_model_path: PathBuf,
+    #[serde(default = "default_wake_words")]
+    pub wake_words: Vec<String>,
+    #[serde(default = "default_vad_threshold")]
+    pub vad_threshold: f32,
+    #[serde(default = "default_vad_silence_ms")]
+    pub vad_silence_ms: u64,
 }
 
 fn default_model() -> String {
@@ -56,6 +62,23 @@ fn default_piper_model_path() -> PathBuf {
     PathBuf::from("C:\\arthur_antigravity_shi\\ai\\voice\\piper\\en_US-lessac-medium.onnx")
 }
 
+fn default_wake_words() -> Vec<String> {
+    vec![
+        "hey arthur".to_string(),
+        "ok arthur".to_string(),
+        "arthur".to_string(),
+        "hey author".to_string(),
+    ]
+}
+
+fn default_vad_threshold() -> f32 {
+    0.55
+}
+
+fn default_vad_silence_ms() -> u64 {
+    900
+}
+
 fn default_allowed_roots() -> Vec<PathBuf> {
     let mut roots = vec![PathBuf::from("C:\\arthur_antigravity_shi")];
     if let Ok(profile) = std::env::var("USERPROFILE") {
@@ -78,6 +101,9 @@ impl Default for Config {
             voice_language: default_voice_language(),
             piper_exe_path: default_piper_exe_path(),
             piper_model_path: default_piper_model_path(),
+            wake_words: default_wake_words(),
+            vad_threshold: default_vad_threshold(),
+            vad_silence_ms: default_vad_silence_ms(),
         }
     }
 }

@@ -12,3 +12,6 @@ whisper_model_path = "C:\\arthur_antigravity_shi\\ai\\voice\\whisper\\ggml-base.
 voice_language = "en"
 piper_exe_path = "C:\\arthur_antigravity_shi\\ai\\voice\\piper\\piper\\piper.exe"
 piper_model_path = "C:\\arthur_antigravity_shi\\ai\\voice\\piper\\en_US-lessac-medium.onnx"
+wake_words = ["hey arthur", "ok arthur", "arthur", "hey author"]
+vad_threshold = 0.55
+vad_silence_ms = 900

@@ -63,11 +63,12 @@ Arthur GPT addresses both issues by treating the LLM strictly as a tool selector
 
 ## Features
 
-### 1. Local Voice (Push-to-Talk, TTS) and Terminal Interface
-- **Hybrid Input:** Interact via interactive terminal prompt or switch into Push-to-Talk voice mode.
-- **On-Device Whisper STT:** Captures microphone audio using `cpal`, resamples the stream to 16 kHz mono, and transcribes locally using `whisper-rs`.
+### 1. Local Voice (Wake-Word, VAD, Push-to-Talk, TTS) and Terminal Interface
+- **Hybrid Input:** Interact via interactive terminal prompt, Push-to-Talk (`/voice`), or hands-free Wake-Word listening (`/listen`).
+- **Neural Voice Activity Detection (VAD):** Uses the pure-Rust `earshot` RNN detector to wait silently for human speech, capture with a pre-roll buffer, and stop automatically after trailing silence.
+- **On-Device Wake-Word + Whisper STT:** Captures microphone audio via `cpal`, resamples to 16 kHz mono, detects wake phrases (e.g., `"Hey Arthur"`), and transcribes commands locally using `whisper-rs`.
 - **On-Device Piper TTS:** Synthesizes spoken responses offline via a local `piper.exe` subprocess with ONNX voices and streams audio through `cpal`.
-- **Command Controls:** Type `/talk` to dictate a single voice query, `/voice` to toggle continuous Push-to-Talk mode, or `/speak` to toggle spoken responses.
+- **Command Controls:** Type `/talk` (1x mic), `/voice` (Push-to-Talk toggle), `/listen` (always-listening wake-word mode), or `/speak` (toggle spoken responses).
 
 ### 2. Built-in System and Filesystem Tools
 - **Subfolder Storage Analyzer (`folder_sizes`):** Recursively calculates folder sizes, skips symlinks and unreadable paths, and outputs a sorted list from largest to smallest.
@@ -89,7 +90,7 @@ Arthur GPT addresses both issues by treating the LLM strictly as a tool selector
  User (Voice or Text)
           |
           v
-   [ CliInputSource ] ---> (Microphone audio -> cpal -> Whisper STT)
+   [ CliInputSource ] ---> (Microphone -> cpal -> earshot VAD -> Whisper STT + Wake-Word)
           |
           v
    [ Arthur Brain ] -----> Ollama HTTP API (/api/chat with tool schemas)
@@ -109,8 +110,8 @@ Arthur GPT addresses both issues by treating the LLM strictly as a tool selector
 ```
 
 The workspace is organized into two crates:
-* **`core` (Library):** The orchestrator (`brain.rs`), Ollama client (`llm.rs`), native tool implementations (`tools/`), sandbox checker (`sandbox.rs`), permission traits (`permissions.rs`), SQLite logger (`memory.rs`), Whisper STT (`voice.rs`), and Piper TTS (`tts.rs`).
-* **`cli` (Binary):** Terminal runner with command history, Push-to-Talk input, and spoken output.
+* **`core` (Library):** The orchestrator (`brain.rs`), Ollama client (`llm.rs`), native tool implementations (`tools/`), sandbox checker (`sandbox.rs`), permission traits (`permissions.rs`), SQLite logger (`memory.rs`), Whisper STT (`voice.rs`), neural VAD & wake-word matcher (`vad.rs`), and Piper TTS (`tts.rs`).
+* **`cli` (Binary):** Terminal runner with command history, Push-to-Talk, hands-free wake-word loop, and spoken output.
 
 ---
 
@@ -157,18 +158,24 @@ whisper_model_path = "C:\\arthur_antigravity_shi\\ai\\voice\\whisper\\ggml-base.
 voice_language = "en"
 piper_exe_path = "C:\\arthur_antigravity_shi\\ai\\voice\\piper\\piper\\piper.exe"
 piper_model_path = "C:\\arthur_antigravity_shi\\ai\\voice\\piper\\en_US-lessac-medium.onnx"
+wake_words = ["hey arthur", "ok arthur", "arthur", "hey author"]
+vad_threshold = 0.55
+vad_silence_ms = 900
 ```
 
 ### 4. Run Arthur GPT
 ```bash
-# Standard mode (type commands; use /talk for voice or /speak for TTS)
+# Standard mode (type commands; /talk, /voice, /listen, /speak available anytime)
 cargo run -p cli
 
 # Enable spoken responses while typing
 cargo run -p cli -- --speak
 
-# Full two-way voice mode (Push-to-Talk STT + Piper TTS)
+# Full two-way Push-to-Talk mode (Whisper STT + Piper TTS)
 cargo run -p cli -- --voice
+
+# Hands-free Wake-Word + VAD mode (say "Hey Arthur..." + Piper TTS)
+cargo run -p cli -- --listen
 ```
 On Windows, you can also launch directly using `run_arthur.bat`.
 
@@ -197,7 +204,7 @@ On Windows, you can also launch directly using `run_arthur.bat`.
 - [x] **Phase 1: Core Engine and CLI** - Sandboxed tool calling, Ollama HTTP client, safety confirmations, SQLite history.
 - [x] **Phase 2: Offline Voice Input (STT)** - Microphone capture via `cpal` + local `whisper-rs` Push-to-Talk.
 - [x] **Phase 3: Offline Voice Output (TTS)** - Text-to-speech feedback via local `Piper TTS` (ONNX voices) + `cpal` audio playback.
-- [ ] **Phase 4: Wake-Word and Voice Activity Detection (VAD)** - Background listening triggered by custom phrases.
+- [x] **Phase 4: Wake-Word and Voice Activity Detection (VAD)** - Hands-free listening via `earshot` neural VAD and configurable wake phrases (`"Hey Arthur"`).
 - [ ] **Phase 5: Background Daemon and System Tray** - System tray integration with a global hotkey HUD.
 - [ ] **Phase 6: Local Vector Memory and RAG** - Indexing personal notes using local embeddings (`sqlite-vec`) for semantic search.
 
