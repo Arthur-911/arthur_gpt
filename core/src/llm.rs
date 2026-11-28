@@ -1,0 +1,138 @@
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatMessage {
+    pub role: String,
+    pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<ToolCall>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl ChatMessage {
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: "user".to_string(),
+            content: content.into(),
+            tool_calls: None,
+            name: None,
+        }
+    }
+
+    pub fn system(content: impl Into<String>) -> Self {
+        Self {
+            role: "system".to_string(),
+            content: content.into(),
+            tool_calls: None,
+            name: None,
+        }
+    }
+
+    pub fn tool_response(tool_name: impl Into<String>, content: impl Into<String>) -> Self {
+        let name = tool_name.into();
+        Self {
+            role: "tool".to_string(),
+            content: content.into(),
+            tool_calls: None,
+            name: Some(name),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub function: ToolCallFunction,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCallFunction {
+    pub name: String,
+    pub arguments: serde_json::Value,
+}
+
+#[derive(Debug, Serialize)]
+struct OllamaChatPayload<'a> {
+    model: &'a str,
+    messages: &'a [ChatMessage],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<serde_json::Value>,
+    stream: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct OllamaChatResponse {
+    message: ChatMessage,
+}
+
+#[derive(Clone)]
+pub struct OllamaClient {
+    client: reqwest::Client,
+    base_url: String,
+    model: String,
+}
+
+impl OllamaClient {
+    pub fn new(base_url: &str, model: &str) -> Self {
+        Self {
+            client: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(120))
+                .build()
+                .unwrap_or_default(),
+            base_url: base_url.trim_end_matches('/').to_string(),
+            model: model.to_string(),
+        }
+    }
+
+    pub fn model_name(&self) -> &str {
+        &self.model
+    }
+
+    pub async fn chat(
+        &self,
+        messages: &[ChatMessage],
+        tool_schemas: Vec<serde_json::Value>,
+    ) -> Result<ChatMessage> {
+        let endpoint = format!("{}/api/chat", self.base_url);
+        let payload = OllamaChatPayload {
+            model: &self.model,
+            messages,
+            tools: tool_schemas,
+            stream: false,
+        };
+
+        let response = self
+            .client
+            .post(&endpoint)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "Cannot reach Ollama at {}. Is Ollama running? (Try running 'ollama serve'). Error: {}",
+                    self.base_url,
+                    e
+                )
+            })?;
+
+        let status = response.status();
+        if !status.is_success() {
+            let error_text = response.text().await.unwrap_or_default();
+            bail!(
+                "Ollama error (HTTP {}): {}. Make sure model '{}' is installed with 'ollama pull {}'.",
+                status,
+                error_text,
+                self.model,
+                self.model
+            );
+        }
+
+        let parsed: OllamaChatResponse = response
+            .json()
+            .await
+            .context("Failed to parse Ollama JSON response")?;
+
+        Ok(parsed.message)
+    }
+}

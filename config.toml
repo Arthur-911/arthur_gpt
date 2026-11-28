@@ -1,0 +1,12 @@
+model = "qwen2.5:3b"
+ollama_url = "http://127.0.0.1:11434"
+allowed_roots = [
+    "C:\\arthur_antigravity_shi",
+    "C:\\Users\\kallo\\OneDrive\\Documents",
+    "C:\\Users\\kallo\\Documents",
+    "C:\\Users\\kallo\\Downloads"
+]
+max_tool_output_bytes = 4096
+db_path = "arthur_memory.db"
+whisper_model_path = "C:\\arthur_antigravity_shi\\ai\\voice\\whisper\\ggml-base.en.bin"
+voice_language = "en"
