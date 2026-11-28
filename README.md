@@ -74,6 +74,7 @@ Arthur GPT addresses both issues by treating the LLM strictly as a tool selector
 - **Subfolder Storage Analyzer (`folder_sizes`):** Recursively calculates folder sizes, skips symlinks and unreadable paths, and outputs a sorted list from largest to smallest.
 - **File Search (`find_files`):** Searches directories by filename substrings, file extensions, or minimum file sizes.
 - **File Reader (`read_text_file`):** Reads text files with safety limits (up to 32 KB) to prevent context window overflow.
+- **Local Vector Memory and RAG (`index_notes`, `search_notes`, `remember_fact`):** Incrementally indexes text, Markdown, and code files into SQLite, generates local vector embeddings via Ollama (`nomic-embed-text`), and retrieves relevant passages via hybrid cosine similarity (with automatic lexical fallback).
 - **System Telemetry (`disk_usage`, `list_processes`, `battery_status`):** Queries total and available disk capacity, top memory/CPU processes, and battery charging state/health.
 
 ### 3. Safety Guardrails
@@ -110,7 +111,7 @@ Arthur GPT addresses both issues by treating the LLM strictly as a tool selector
 ```
 
 The workspace is organized into three crates:
-* **`core` (Library):** The orchestrator (`brain.rs`), Ollama client (`llm.rs`), native tool implementations (`tools/`), sandbox checker (`sandbox.rs`), permission traits (`permissions.rs`), SQLite logger (`memory.rs`), Whisper STT (`voice.rs`), neural VAD & wake-word matcher (`vad.rs`), and Piper TTS (`tts.rs`).
+* **`core` (Library):** The orchestrator (`brain.rs`), Ollama client (`llm.rs`), native tool implementations (`tools/`), sandbox checker (`sandbox.rs`), permission traits (`permissions.rs`), SQLite logger (`memory.rs`), local RAG vector store (`rag.rs`), Whisper STT (`voice.rs`), neural VAD & wake-word matcher (`vad.rs`), and Piper TTS (`tts.rs`).
 * **`cli` (Binary):** Terminal runner with command history, Push-to-Talk, hands-free wake-word loop, and spoken output.
 * **`tray` (Binary):** Background Windows system tray daemon with `Ctrl+Shift+Space` global hotkey, wake-word standby toggle, and native OS confirmation dialogs.
 
@@ -126,9 +127,10 @@ cargo --version
 ollama --version
 ```
 
-Pull the default 3B model:
+Pull the default 3B model (and optionally the local embedding model for vector RAG):
 ```bash
 ollama pull qwen2.5:3b
+ollama pull nomic-embed-text
 ollama serve
 ```
 
@@ -144,6 +146,7 @@ cd arthur_gpt
 Review or edit `config.toml`:
 ```toml
 model = "qwen2.5:3b"
+embed_model = "nomic-embed-text"
 ollama_url = "http://127.0.0.1:11434"
 
 # Folders Arthur is permitted to read or touch:
@@ -196,6 +199,10 @@ On Windows, you can launch the terminal assistant using `run_arthur.bat` or the 
 * **System Monitoring:**
   * *"What processes are taking up the most memory right now?"*
   * *"Is my laptop running on battery or AC power, and what is the battery percentage?"*
+* **Knowledge & Memory (RAG):**
+  * *"Index all my notes in C:\Users\your_username\Documents"*
+  * *"Remember that my backup server port is 8443."*
+  * *"Search my notes for backup server settings."*
 * **File Operations (Triggers confirmation prompt):**
   * *"Open notepad"*
   * *"Move report.pdf to the archive folder"*
@@ -210,7 +217,7 @@ On Windows, you can launch the terminal assistant using `run_arthur.bat` or the 
 - [x] **Phase 3: Offline Voice Output (TTS)** - Text-to-speech feedback via local `Piper TTS` (ONNX voices) + `cpal` audio playback.
 - [x] **Phase 4: Wake-Word and Voice Activity Detection (VAD)** - Hands-free listening via `earshot` neural VAD and configurable wake phrases (`"Hey Arthur"`).
 - [x] **Phase 5: Background Daemon and System Tray** - System tray service (`tray-icon`) with `Ctrl+Shift+Space` global hotkey (`global-hotkey`), wake-word standby toggle, and native OS confirmation dialogs (`rfd`).
-- [ ] **Phase 6: Local Vector Memory and RAG** - Indexing personal notes using local embeddings (`sqlite-vec`) for semantic search.
+- [x] **Phase 6: Local Vector Memory and RAG** - Incremental file indexing, SQLite vector storage, Ollama embeddings (`nomic-embed-text`), and hybrid cosine/lexical retrieval (`index_notes`, `search_notes`, `remember_fact`).
 
 ---
 

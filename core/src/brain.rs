@@ -45,6 +45,8 @@ impl Brain {
              System Context: User Documents directory is at '{}'. Workspace is at 'C:\\\\arthur_antigravity_shi'. \
              Whenever the user asks about files, directories, storage, processes, battery, or disk status, \
              always invoke the appropriate tool using the full directory path instead of guessing. \
+             When the user asks to remember something, index personal notes, or recall saved notes/documents, \
+             use remember_fact, index_notes, or search_notes. \
              Provide direct, concise, and helpful answers once you receive tool outputs.",
             docs_path
         );

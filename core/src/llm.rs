@@ -66,6 +66,17 @@ struct OllamaChatResponse {
     message: ChatMessage,
 }
 
+#[derive(Debug, Serialize)]
+struct OllamaEmbedPayload<'a> {
+    model: &'a str,
+    input: &'a [String],
+}
+
+#[derive(Debug, Deserialize)]
+struct OllamaEmbedResponse {
+    embeddings: Vec<Vec<f32>>,
+}
+
 #[derive(Clone)]
 pub struct OllamaClient {
     client: reqwest::Client,
@@ -134,5 +145,50 @@ impl OllamaClient {
             .context("Failed to parse Ollama JSON response")?;
 
         Ok(parsed.message)
+    }
+
+    /// Generate dense embedding vectors using Ollama's `/api/embed` endpoint.
+    pub async fn embed(&self, embed_model: &str, inputs: &[String]) -> Result<Vec<Vec<f32>>> {
+        if inputs.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let endpoint = format!("{}/api/embed", self.base_url);
+        let payload = OllamaEmbedPayload {
+            model: embed_model,
+            input: inputs,
+        };
+
+        let response = self
+            .client
+            .post(&endpoint)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "Cannot reach Ollama embeddings endpoint at {}. Error: {}",
+                    self.base_url,
+                    e
+                )
+            })?;
+
+        let status = response.status();
+        if !status.is_success() {
+            let error_text = response.text().await.unwrap_or_default();
+            bail!(
+                "Ollama embed error (HTTP {}): {}. Try 'ollama pull {}'.",
+                status,
+                error_text,
+                embed_model
+            );
+        }
+
+        let parsed: OllamaEmbedResponse = response
+            .json()
+            .await
+            .context("Failed to parse Ollama embed JSON response")?;
+
+        Ok(parsed.embeddings)
     }
 }

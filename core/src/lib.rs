@@ -3,6 +3,7 @@ pub mod config;
 pub mod llm;
 pub mod memory;
 pub mod permissions;
+pub mod rag;
 pub mod sandbox;
 pub mod tools;
 pub mod tts;
@@ -11,10 +12,13 @@ pub mod voice;
 
 use crate::brain::Brain;
 use crate::config::Config;
+use crate::llm::OllamaClient;
 use crate::memory::Memory;
+use crate::rag::RagEngine;
 use crate::sandbox::Sandbox;
 use crate::tools::actions::{DeleteFileTool, MoveFileTool, OpenAppTool};
 use crate::tools::files::{FindFilesTool, FolderSizesTool, ListDirTool, ReadTextFileTool};
+use crate::tools::knowledge::{IndexNotesTool, RememberFactTool, SearchNotesTool};
 use crate::tools::system::{BatteryStatusTool, DiskUsageTool, ListProcessesTool};
 use crate::tools::ToolRegistry;
 use anyhow::{Context, Result};
@@ -29,6 +33,12 @@ pub fn create_default_brain(config: Config) -> Result<Brain> {
     let memory = Memory::new(&config.db_path)
         .context("Failed to initialize SQLite memory log")?;
 
+    let rag = Arc::new(RagEngine::new(
+        memory.clone(),
+        OllamaClient::new(&config.ollama_url, &config.model),
+        &config.embed_model,
+    ));
+
     let mut registry = ToolRegistry::new();
 
     // Read-only (SAFE) tools
@@ -39,6 +49,12 @@ pub fn create_default_brain(config: Config) -> Result<Brain> {
     registry.register(Arc::new(DiskUsageTool));
     registry.register(Arc::new(ListProcessesTool));
     registry.register(Arc::new(BatteryStatusTool));
+    registry.register(Arc::new(IndexNotesTool::new(
+        Arc::clone(&sandbox),
+        Arc::clone(&rag),
+    )));
+    registry.register(Arc::new(SearchNotesTool::new(Arc::clone(&rag))));
+    registry.register(Arc::new(RememberFactTool::new(Arc::clone(&rag))));
 
     // Modifying (CONFIRM) tools
     registry.register(Arc::new(OpenAppTool));

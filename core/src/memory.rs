@@ -30,12 +30,31 @@ impl Memory {
                 result TEXT NOT NULL,
                 timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
             );
+            CREATE TABLE IF NOT EXISTS knowledge_files (
+                path TEXT PRIMARY KEY,
+                modified_unix INTEGER NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                indexed_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS knowledge_chunks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                file_path TEXT NOT NULL,
+                chunk_index INTEGER NOT NULL,
+                content TEXT NOT NULL,
+                embedding BLOB,
+                embed_model TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_file ON knowledge_chunks(file_path);
             ",
         )?;
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
+    }
+
+    pub(crate) fn conn(&self) -> &Arc<Mutex<Connection>> {
+        &self.conn
     }
 
     pub fn log_message(&self, session_id: &str, role: &str, content: &str) -> Result<()> {

@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 pub mod actions;
 pub mod files;
+pub mod knowledge;
 pub mod system;
 
 #[async_trait]

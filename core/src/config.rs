@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 pub struct Config {
     #[serde(default = "default_model")]
     pub model: String,
+    #[serde(default = "default_embed_model")]
+    pub embed_model: String,
     #[serde(default = "default_ollama_url")]
     pub ollama_url: String,
     #[serde(default = "default_allowed_roots")]
@@ -32,6 +34,10 @@ pub struct Config {
 
 fn default_model() -> String {
     "qwen2.5:3b".to_string()
+}
+
+fn default_embed_model() -> String {
+    "nomic-embed-text".to_string()
 }
 
 fn default_ollama_url() -> String {
@@ -93,6 +99,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             model: default_model(),
+            embed_model: default_embed_model(),
             ollama_url: default_ollama_url(),
             allowed_roots: default_allowed_roots(),
             max_tool_output_bytes: default_max_tool_output_bytes(),
