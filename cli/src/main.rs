@@ -15,7 +15,7 @@ pub struct CliConfirmer;
 #[async_trait]
 impl Confirmer for CliConfirmer {
     async fn confirm(&self, action: &str, details: &str) -> Result<bool> {
-        println!("\n⚠️  [ACTION REQUIRES CONFIRMATION]");
+        println!("\n[ACTION REQUIRES CONFIRMATION]");
         println!("Action : {}", action);
         println!("Details:\n{}", details);
         print!("Proceed with this operation? [y/N]: ");
@@ -45,19 +45,19 @@ pub struct CliInputSource {
 impl CliInputSource {
     async fn capture_voice_utterance(&self) -> Result<Option<String>> {
         let Some(ref transcriber) = self.transcriber else {
-            println!("⚠️  Voice input is unavailable (Whisper model not loaded).");
+            println!("[Voice] Input is unavailable (Whisper model not loaded).");
             return Ok(None);
         };
 
         let recorder = match RecordingHandle::start() {
             Ok(r) => r,
             Err(e) => {
-                eprintln!("❌ Could not start microphone: {}", e);
+                eprintln!("[Audio Error] Could not start microphone: {}", e);
                 return Ok(None);
             }
         };
 
-        println!("🔴 Recording... Speak now, then press ENTER to stop.");
+        println!("[Recording] Speak now, then press ENTER to stop.");
         let _ = io::stdout().flush();
 
         // Wait for Enter on a blocking thread so the async runtime stays responsive
@@ -72,7 +72,7 @@ impl CliInputSource {
             return Err(e.into());
         }
 
-        print!("⏳ Transcribing...");
+        print!("[Transcribing]...");
         let _ = io::stdout().flush();
 
         let audio_16k = recorder.stop()?;
@@ -81,10 +81,10 @@ impl CliInputSource {
 
         println!("\r                 \r");
         if transcript.is_empty() {
-            println!("🔇 No speech detected ({:.1}s recorded). Try again.", duration_secs);
+            println!("[Audio] No speech detected ({:.1}s recorded). Try again.", duration_secs);
             Ok(Some(String::new()))
         } else {
-            println!("🗣️  You said ({:.1}s): \"{}\"", duration_secs, transcript);
+            println!("You said ({:.1}s): \"{}\"", duration_secs, transcript);
             Ok(Some(transcript))
         }
     }
@@ -105,7 +105,7 @@ impl InputSource for CliInputSource {
 
         loop {
             let prompt = if self.voice_mode && self.transcriber.is_some() {
-                "\n🎤 [Press ENTER to talk | or type /voice]: "
+                "\n[Voice Mode - Press ENTER to speak | or type /voice]: "
             } else {
                 "\nArthur GPT> "
             };
@@ -121,12 +121,12 @@ impl InputSource for CliInputSource {
 
                     if trimmed.eq_ignore_ascii_case("/voice") {
                         if self.transcriber.is_none() {
-                            println!("⚠️  Whisper model not available; staying in text mode.");
+                            println!("[Voice] Whisper model not available; staying in text mode.");
                             continue;
                         }
                         self.voice_mode = !self.voice_mode;
                         let state = if self.voice_mode { "ON (Push-to-Talk)" } else { "OFF (Text)" };
-                        println!("🎙️  Voice mode is now {}.", state);
+                        println!("Voice mode is now {}.", state);
                         continue;
                     }
 
@@ -167,12 +167,12 @@ pub struct CliOutputSink;
 #[async_trait]
 impl OutputSink for CliOutputSink {
     async fn write_output(&mut self, text: &str) -> Result<()> {
-        println!("\n🤖 Arthur GPT:\n{}", text);
+        println!("\nArthur GPT:\n{}", text);
         Ok(())
     }
 
     async fn write_error(&mut self, text: &str) -> Result<()> {
-        eprintln!("\n❌ Error:\n{}", text);
+        eprintln!("\nError:\n{}", text);
         Ok(())
     }
 }
