@@ -109,9 +109,10 @@ Arthur GPT addresses both issues by treating the LLM strictly as a tool selector
    [ Brain summaries output ] -> OutputSink (Terminal printout + optional Piper TTS audio)
 ```
 
-The workspace is organized into two crates:
+The workspace is organized into three crates:
 * **`core` (Library):** The orchestrator (`brain.rs`), Ollama client (`llm.rs`), native tool implementations (`tools/`), sandbox checker (`sandbox.rs`), permission traits (`permissions.rs`), SQLite logger (`memory.rs`), Whisper STT (`voice.rs`), neural VAD & wake-word matcher (`vad.rs`), and Piper TTS (`tts.rs`).
 * **`cli` (Binary):** Terminal runner with command history, Push-to-Talk, hands-free wake-word loop, and spoken output.
+* **`tray` (Binary):** Background Windows system tray daemon with `Ctrl+Shift+Space` global hotkey, wake-word standby toggle, and native OS confirmation dialogs.
 
 ---
 
@@ -176,8 +177,11 @@ cargo run -p cli -- --voice
 
 # Hands-free Wake-Word + VAD mode (say "Hey Arthur..." + Piper TTS)
 cargo run -p cli -- --listen
+
+# Background System Tray Daemon (Ctrl+Shift+Space global hotkey)
+cargo run -p tray
 ```
-On Windows, you can also launch directly using `run_arthur.bat`.
+On Windows, you can launch the terminal assistant using `run_arthur.bat` or the background tray daemon using `run_arthur_tray.bat`.
 
 ---
 
@@ -205,7 +209,7 @@ On Windows, you can also launch directly using `run_arthur.bat`.
 - [x] **Phase 2: Offline Voice Input (STT)** - Microphone capture via `cpal` + local `whisper-rs` Push-to-Talk.
 - [x] **Phase 3: Offline Voice Output (TTS)** - Text-to-speech feedback via local `Piper TTS` (ONNX voices) + `cpal` audio playback.
 - [x] **Phase 4: Wake-Word and Voice Activity Detection (VAD)** - Hands-free listening via `earshot` neural VAD and configurable wake phrases (`"Hey Arthur"`).
-- [ ] **Phase 5: Background Daemon and System Tray** - System tray integration with a global hotkey HUD.
+- [x] **Phase 5: Background Daemon and System Tray** - System tray service (`tray-icon`) with `Ctrl+Shift+Space` global hotkey (`global-hotkey`), wake-word standby toggle, and native OS confirmation dialogs (`rfd`).
 - [ ] **Phase 6: Local Vector Memory and RAG** - Indexing personal notes using local embeddings (`sqlite-vec`) for semantic search.
 
 ---
