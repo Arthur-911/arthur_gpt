@@ -18,6 +18,10 @@ pub struct Config {
     pub whisper_model_path: PathBuf,
     #[serde(default = "default_voice_language")]
     pub voice_language: String,
+    #[serde(default = "default_piper_exe_path")]
+    pub piper_exe_path: PathBuf,
+    #[serde(default = "default_piper_model_path")]
+    pub piper_model_path: PathBuf,
 }
 
 fn default_model() -> String {
@@ -44,6 +48,14 @@ fn default_voice_language() -> String {
     "en".to_string()
 }
 
+fn default_piper_exe_path() -> PathBuf {
+    PathBuf::from("C:\\arthur_antigravity_shi\\ai\\voice\\piper\\piper\\piper.exe")
+}
+
+fn default_piper_model_path() -> PathBuf {
+    PathBuf::from("C:\\arthur_antigravity_shi\\ai\\voice\\piper\\en_US-lessac-medium.onnx")
+}
+
 fn default_allowed_roots() -> Vec<PathBuf> {
     let mut roots = vec![PathBuf::from("C:\\arthur_antigravity_shi")];
     if let Ok(profile) = std::env::var("USERPROFILE") {
@@ -64,6 +76,8 @@ impl Default for Config {
             db_path: default_db_path(),
             whisper_model_path: default_whisper_model_path(),
             voice_language: default_voice_language(),
+            piper_exe_path: default_piper_exe_path(),
+            piper_model_path: default_piper_model_path(),
         }
     }
 }

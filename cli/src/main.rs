@@ -2,12 +2,14 @@ use anyhow::Result;
 use arthur_core::config::Config;
 use arthur_core::create_default_brain;
 use arthur_core::permissions::{Confirmer, InputSource, OutputSink};
+use arthur_core::tts::PiperTts;
 use arthur_core::voice::{RecordingHandle, WhisperTranscriber};
 use async_trait::async_trait;
 use rustyline::error::ReadlineError;
 use rustyline::DefaultEditor;
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub struct CliConfirmer;
@@ -40,6 +42,8 @@ pub struct CliInputSource {
     rl: Arc<Mutex<DefaultEditor>>,
     transcriber: Option<Arc<WhisperTranscriber>>,
     voice_mode: bool,
+    speak_enabled: Arc<AtomicBool>,
+    tts_available: bool,
 }
 
 impl CliInputSource {
@@ -130,6 +134,18 @@ impl InputSource for CliInputSource {
                         continue;
                     }
 
+                    if trimmed.eq_ignore_ascii_case("/speak") {
+                        if !self.tts_available {
+                            println!("[TTS] Piper voice output is unavailable.");
+                            continue;
+                        }
+                        let prev = self.speak_enabled.load(Ordering::Relaxed);
+                        self.speak_enabled.store(!prev, Ordering::Relaxed);
+                        let state = if !prev { "ON (Piper TTS)" } else { "OFF (Muted)" };
+                        println!("Voice output is now {}.", state);
+                        continue;
+                    }
+
                     if trimmed.eq_ignore_ascii_case("/talk") {
                         if let Some(text) = self.capture_voice_utterance().await? {
                             if !text.is_empty() {
@@ -162,12 +178,24 @@ impl InputSource for CliInputSource {
     }
 }
 
-pub struct CliOutputSink;
+pub struct CliOutputSink {
+    tts: Option<Arc<PiperTts>>,
+    speak_enabled: Arc<AtomicBool>,
+}
 
 #[async_trait]
 impl OutputSink for CliOutputSink {
     async fn write_output(&mut self, text: &str) -> Result<()> {
         println!("\nArthur GPT:\n{}", text);
+
+        if self.speak_enabled.load(Ordering::Relaxed) {
+            if let Some(ref tts) = self.tts {
+                if let Err(e) = tts.speak(text).await {
+                    eprintln!("[TTS Warning] Could not play voice output: {}", e);
+                }
+            }
+        }
+
         Ok(())
     }
 
@@ -186,14 +214,16 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    let start_in_voice_mode = std::env::args().any(|a| a == "--voice" || a == "-v");
+    let args: Vec<String> = std::env::args().collect();
+    let start_in_voice_mode = args.iter().any(|a| a == "--voice" || a == "-v");
+    let start_with_tts = start_in_voice_mode || args.iter().any(|a| a == "--speak" || a == "-s");
 
     let config_path = Path::new("config.toml");
     let config = Config::load_or_default(config_path);
 
     println!("╔═══════════════════════════════════════════════════════════════════╗");
     println!("║                  ARTHUR GPT LOCAL PC ASSISTANT                    ║");
-    println!("║       Phase 2: Local Terminal + Voice Push-to-Talk (Rust)         ║");
+    println!("║        Phase 3: Voice Input (Whisper) + Voice Output (Piper)      ║");
     println!("╚═══════════════════════════════════════════════════════════════════╝");
     println!("Model       : {}", config.model);
     println!("Ollama URL  : {}", config.ollama_url);
@@ -223,7 +253,27 @@ async fn main() -> Result<()> {
         None
     };
 
-    println!("Type your message, '/talk' for voice, or 'exit' / 'quit' to close.");
+    let tts = if config.piper_exe_path.exists() && config.piper_model_path.exists() {
+        match PiperTts::new(&config.piper_exe_path, &config.piper_model_path) {
+            Ok(p) => {
+                let state_note = if start_with_tts { "ON" } else { "Ready (type '/speak' to toggle)" };
+                println!("Voice TTS   : {} ({} Hz)", state_note, p.sample_rate());
+                Some(Arc::new(p))
+            }
+            Err(e) => {
+                eprintln!("Voice TTS   : Failed to initialize ({})", e);
+                None
+            }
+        }
+    } else {
+        println!("Voice TTS   : Disabled (Piper executable or ONNX model not found)");
+        None
+    };
+
+    println!("Commands    : '/talk' (1x mic), '/voice' (toggle mic), '/speak' (toggle TTS), 'exit'");
+
+    let tts_available = tts.is_some();
+    let speak_enabled = Arc::new(AtomicBool::new(start_with_tts && tts_available));
 
     let mut brain = create_default_brain(config)?;
     let rl = Arc::new(Mutex::new(DefaultEditor::new()?));
@@ -231,8 +281,13 @@ async fn main() -> Result<()> {
         rl,
         transcriber,
         voice_mode: start_in_voice_mode,
+        speak_enabled: Arc::clone(&speak_enabled),
+        tts_available,
     };
-    let mut output_sink = CliOutputSink;
+    let mut output_sink = CliOutputSink {
+        tts,
+        speak_enabled,
+    };
     let confirmer = CliConfirmer;
 
     loop {

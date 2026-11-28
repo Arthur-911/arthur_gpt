@@ -10,3 +10,5 @@ max_tool_output_bytes = 4096
 db_path = "arthur_memory.db"
 whisper_model_path = "C:\\arthur_antigravity_shi\\ai\\voice\\whisper\\ggml-base.en.bin"
 voice_language = "en"
+piper_exe_path = "C:\\arthur_antigravity_shi\\ai\\voice\\piper\\piper\\piper.exe"
+piper_model_path = "C:\\arthur_antigravity_shi\\ai\\voice\\piper\\en_US-lessac-medium.onnx"

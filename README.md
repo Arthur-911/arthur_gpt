@@ -63,10 +63,11 @@ Arthur GPT addresses both issues by treating the LLM strictly as a tool selector
 
 ## Features
 
-### 1. Local Voice (Push-to-Talk) and Terminal Interface
+### 1. Local Voice (Push-to-Talk, TTS) and Terminal Interface
 - **Hybrid Input:** Interact via interactive terminal prompt or switch into Push-to-Talk voice mode.
 - **On-Device Whisper STT:** Captures microphone audio using `cpal`, resamples the stream to 16 kHz mono, and transcribes locally using `whisper-rs`.
-- **Command Controls:** Type `/talk` to dictate a single voice query, or `/voice` to toggle continuous Push-to-Talk mode.
+- **On-Device Piper TTS:** Synthesizes spoken responses offline via a local `piper.exe` subprocess with ONNX voices and streams audio through `cpal`.
+- **Command Controls:** Type `/talk` to dictate a single voice query, `/voice` to toggle continuous Push-to-Talk mode, or `/speak` to toggle spoken responses.
 
 ### 2. Built-in System and Filesystem Tools
 - **Subfolder Storage Analyzer (`folder_sizes`):** Recursively calculates folder sizes, skips symlinks and unreadable paths, and outputs a sorted list from largest to smallest.
@@ -104,12 +105,12 @@ Arthur GPT addresses both issues by treating the LLM strictly as a tool selector
    [ Native Rust Tool Execution ] (Sysinfo / Walkdir / Trash / Open)
           |
           v
-   [ Brain summaries output ] -> OutputSink (Terminal output)
+   [ Brain summaries output ] -> OutputSink (Terminal printout + optional Piper TTS audio)
 ```
 
 The workspace is organized into two crates:
-* **`core` (Library):** The orchestrator (`brain.rs`), Ollama client (`llm.rs`), native tool implementations (`tools/`), sandbox checker (`sandbox.rs`), permission traits (`permissions.rs`), SQLite logger (`memory.rs`), and the local Whisper engine (`voice.rs`).
-* **`cli` (Binary):** Terminal runner with command history, color formatting, and the Push-to-Talk loop.
+* **`core` (Library):** The orchestrator (`brain.rs`), Ollama client (`llm.rs`), native tool implementations (`tools/`), sandbox checker (`sandbox.rs`), permission traits (`permissions.rs`), SQLite logger (`memory.rs`), Whisper STT (`voice.rs`), and Piper TTS (`tts.rs`).
+* **`cli` (Binary):** Terminal runner with command history, Push-to-Talk input, and spoken output.
 
 ---
 
@@ -154,14 +155,19 @@ max_tool_output_bytes = 4096
 db_path = "arthur_memory.db"
 whisper_model_path = "C:\\arthur_antigravity_shi\\ai\\voice\\whisper\\ggml-base.en.bin"
 voice_language = "en"
+piper_exe_path = "C:\\arthur_antigravity_shi\\ai\\voice\\piper\\piper\\piper.exe"
+piper_model_path = "C:\\arthur_antigravity_shi\\ai\\voice\\piper\\en_US-lessac-medium.onnx"
 ```
 
 ### 4. Run Arthur GPT
 ```bash
-# Standard mode (text input, with /talk available for voice)
+# Standard mode (type commands; use /talk for voice or /speak for TTS)
 cargo run -p cli
 
-# Direct Push-to-Talk voice mode
+# Enable spoken responses while typing
+cargo run -p cli -- --speak
+
+# Full two-way voice mode (Push-to-Talk STT + Piper TTS)
 cargo run -p cli -- --voice
 ```
 On Windows, you can also launch directly using `run_arthur.bat`.
@@ -190,7 +196,7 @@ On Windows, you can also launch directly using `run_arthur.bat`.
 
 - [x] **Phase 1: Core Engine and CLI** - Sandboxed tool calling, Ollama HTTP client, safety confirmations, SQLite history.
 - [x] **Phase 2: Offline Voice Input (STT)** - Microphone capture via `cpal` + local `whisper-rs` Push-to-Talk.
-- [ ] **Phase 3: Offline Voice Output (TTS)** - Text-to-speech feedback via local `Piper TTS` (ONNX voices).
+- [x] **Phase 3: Offline Voice Output (TTS)** - Text-to-speech feedback via local `Piper TTS` (ONNX voices) + `cpal` audio playback.
 - [ ] **Phase 4: Wake-Word and Voice Activity Detection (VAD)** - Background listening triggered by custom phrases.
 - [ ] **Phase 5: Background Daemon and System Tray** - System tray integration with a global hotkey HUD.
 - [ ] **Phase 6: Local Vector Memory and RAG** - Indexing personal notes using local embeddings (`sqlite-vec`) for semantic search.
