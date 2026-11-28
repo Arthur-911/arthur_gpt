@@ -1,133 +1,164 @@
-# Arthur GPT: Local, Offline PC Assistant (Rust)
+# 🤖 Arthur GPT
 
-A privacy-first, 100% offline personal PC assistant written in idiomatic Rust (2021 edition). 
-Arthur GPT converts natural language requests into strictly validated, structured tool calls executed locally by your machine.
+> **A 100% offline, privacy-first PC assistant built from scratch in Rust.**  
+> Powered by local LLMs via Ollama, on-device Whisper speech-to-text, and strict native sandboxing. No cloud APIs, no subscriptions, no tracking, and no blind shell execution.
 
----
-
-## Core Principle
-
-**The LLM never executes anything directly.**
-1. The user asks a question or makes a request.
-2. The local LLM generates a structured tool call schema.
-3. The Rust core enforces **Sandbox path isolation** and checks **Permission Levels**.
-4. The tool executes natively, and the raw output is sent back to the LLM.
-5. The LLM summarizes the result in clear, conversational English.
+[![Rust](https://img.shields.io/badge/rust-2021_edition-orange.svg)](https://www.rust-lang.org)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Offline](https://img.shields.io/badge/offline-100%25-green.svg)](#core-philosophy)
+[![Ollama](https://img.shields.io/badge/Ollama-local_llm-purple.svg)](https://ollama.com)
 
 ---
 
-## Architecture
+## 💡 Why I Built This
 
-This project is structured as a clean Cargo workspace:
-- **`core` (Library crate)**:
-  - `brain.rs`: Orchestrator managing conversation state, tool execution, output truncation, and a maximum of 5 iterations per turn.
-  - `llm.rs`: Lightweight HTTP client for Ollama (`/api/chat` with tools) using `reqwest` + `serde`.
-  - `tools/`:
-    - `files.rs`: `list_dir`, `folder_sizes` (sorted, human-readable, skips symlinks & unreadable folders), `find_files`, `read_text_file` (size-capped).
-    - `system.rs`: `disk_usage`, `list_processes`, `battery_status`.
-    - `actions.rs`: `open_app`, `move_file`, `delete_file` (to Recycle Bin only via `trash`).
-  - `permissions.rs`: `PermissionLevel` (`Safe`, `Confirm`) and `Confirmer`, `InputSource`, `OutputSink` traits.
-  - `sandbox.rs`: Path canonicalization, `..` traversal prevention, and allowed-roots enforcement.
-  - `memory.rs`: SQLite conversation and tool-call logging via `rusqlite` (bundled).
-  - `voice.rs`: Offline microphone capture (`cpal`), 16 kHz mono resampling, and local Whisper STT (`whisper-rs`).
-  - `config.rs`: `config.toml` parser with sensible defaults.
-- **`cli` (Binary crate)**:
-  - Interactive terminal loop with `rustyline` command history + Push-to-Talk voice input (`/voice`, `/talk`, `--voice`).
-  - Terminal implementations of `InputSource`, `OutputSink`, and `Confirmer` (typed `[y/N]` prompt).
+Most AI desktop assistants today fall into one of two frustrating traps:
+1. **Cloud-locked and invasive:** They upload your personal files, voice recordings, and queries to remote corporate servers.
+2. **Reckless execution:** Many open-source "autonomous agents" simply hand a raw bash/cmd shell to an LLM and pray it doesn't run a destructive command or delete something important.
+
+I wanted a personal assistant like Jarvis that actually belongs to me—one that runs completely on my local hardware, responds to my voice, can inspect my system, and is **safe by design**. 
+
+In Arthur GPT, **the LLM is strictly an orchestrator, never a direct executor**. The model chooses structured tools from a schema; my Rust core canonicalizes paths, enforces strict filesystem sandbox roots, prompts me with `[y/N]` before performing any modifying action, and then lets the LLM summarize the result in friendly English.
 
 ---
 
-## Setup & Prerequisites
+## ✨ Features (What Arthur Can Do Today)
 
-### 1. Rust Toolchain
-Ensure Rust (stable 2021) is installed:
-```bash
-rustc --version
-cargo --version
+### 🎙️ 1. Local Voice (Push-to-Talk) & Text Interface
+- **Hybrid Input:** Chat in the terminal using standard text, or jump into voice mode with `/talk` or `/voice`.
+- **Local Speech-to-Text:** Audio is captured directly from your microphone via `cpal`, resampled to 16 kHz mono, and transcribed entirely offline using `whisper-rs` (bundled with `ggml-base.en.bin`). Zero audio ever leaves your computer.
+
+### 🛡️ 2. Native System & Filesystem Tools
+- **Subfolder Storage Analyzer (`folder_sizes`):** Recursively calculates directory sizes, skips symlinks and inaccessible folders, and returns human-readable sizes sorted from largest to smallest.
+- **Find Files (`find_files`):** Fast multi-threaded search by partial name, file extension, or minimum file size.
+- **Inspect Files (`read_text_file`):** Reads text files with safety byte-caps to prevent blowing up the LLM context window.
+- **Hardware Telemetry (`disk_usage`, `list_processes`, `battery_status`):** Real-time disk capacity across all mounted drives, top CPU/RAM-consuming processes, and laptop battery health/charging state.
+
+### 🔒 3. Built-in Security & Safety Guardrails
+- **Strict Path Sandboxing:** Arthur only operates within directories explicitly configured in `config.toml` (e.g., your project folder, Documents, Downloads). Any attempt to access outside directories or escape via `..` traversal is rejected immediately.
+- **Interactive Action Confirmations:** Tools that make changes (`open_app`, `move_file`, `delete_file`) pause execution and require typing `y` or `yes` in the console.
+- **Recycle Bin Only:** The delete tool moves files to the OS Recycle Bin (`trash` crate)—it **never** performs permanent deletion.
+- **Persistent SQLite Memory:** All turns and tool calls are logged locally to `arthur_memory.db` for inspection and debugging.
+
+---
+
+## 🏗️ Architecture & How It Works
+
+```
+ User (Voice or Text)
+          │
+          ▼
+   [ CliInputSource ] ──(Microphone audio ──> cpal ──> Whisper STT)
+          │
+          ▼
+   [ Arthur Brain ] ──> Ollama HTTP API (/api/chat with tool schemas)
+          │
+          ├──> Model requests a tool (e.g. `folder_sizes`, `disk_usage`)
+          │
+          ▼
+   [ Sandbox & Permissions Guard ]
+          │  ├── Is path inside allowed roots? (Checks canonical path)
+          │  └── Does action require confirmation? (Prompts [y/N] if needed)
+          │
+          ▼
+   [ Native Rust Tool Execution ] (Sysinfo / Walkdir / Trash / Open)
+          │
+          ▼
+   [ Brain summaries output ] ──> OutputSink (Terminal printout)
 ```
 
-### 2. Ollama & Local LLM
-1. Install Ollama from [ollama.com](https://ollama.com).
-2. Set model storage directory (optional, to keep models in a specific drive):
-   ```powershell
-   $env:OLLAMA_MODELS = "C:\arthur_antigravity_shi\models"
-   ```
-3. Pull the recommended 3B model (fits 100% in 4GB GPU VRAM):
+The workspace is organized into two distinct crates so the engine can eventually power a background tray service or voice daemon without rewriting anything:
+
+* **`core` (Library):** Contains the orchestrator (`brain.rs`), Ollama client (`llm.rs`), native tools (`tools/`), sandbox guard (`sandbox.rs`), permission traits (`permissions.rs`), SQLite logger (`memory.rs`), and the local Whisper engine (`voice.rs`).
+* **`cli` (Binary):** Terminal runner with line editing, history, color formatting, and the Push-to-Talk audio loop.
+
+---
+
+## 🚀 Quickstart
+
+### Prerequisites
+1. **Rust:** Stable 2021 toolchain (`rustc` & `cargo`).
+2. **Ollama:** Download from [ollama.com](https://ollama.com) and pull your preferred lightweight model:
    ```bash
    ollama pull qwen2.5:3b
-   ```
-4. Verify Ollama is running:
-   ```bash
    ollama serve
    ```
+   *(Qwen 2.5 3B is the default—it has great tool-calling capabilities and runs comfortably in 4 GB of VRAM).*
+3. **Whisper Model (for Voice Input):** Download a GGML model (such as `ggml-base.en.bin` ~147 MB) and place it on your machine.
 
 ---
 
-## Configuration (`config.toml`)
+### Installation & Configuration
 
-Create or customize `config.toml` in the project root:
+1. **Clone the repository:**
+   ```bash
+   git clone https://github.com/Arthur-911/arthur_gpt.git
+   cd arthur_gpt
+   ```
 
-```toml
-model = "qwen2.5:3b"
-ollama_url = "http://127.0.0.1:11434"
-allowed_roots = [
-    "C:\\arthur_antigravity_shi",
-    "C:\\Users\\<USER>\\Documents",
-    "C:\\Users\\<USER>\\Downloads"
-]
-max_tool_output_bytes = 4096
-db_path = "arthur_memory.db"
-whisper_model_path = "C:\\arthur_antigravity_shi\\ai\\voice\\whisper\\ggml-base.en.bin"
-voice_language = "en"
-```
+2. **Configure your paths in `config.toml`:**
+   ```toml
+   model = "qwen2.5:3b"
+   ollama_url = "http://127.0.0.1:11434"
 
----
+   # Folders Arthur is permitted to read or touch:
+   allowed_roots = [
+       "C:\\arthur_antigravity_shi",
+       "C:\\Users\\your_username\\Documents",
+       "C:\\Users\\your_username\\Downloads"
+   ]
 
-## Running the Assistant
+   max_tool_output_bytes = 4096
+   db_path = "arthur_memory.db"
+   whisper_model_path = "C:\\arthur_antigravity_shi\\ai\\voice\\whisper\\ggml-base.en.bin"
+   voice_language = "en"
+   ```
 
-Start the interactive CLI (text + voice commands):
-```bash
-cargo run -p cli
-```
+3. **Run the assistant:**
+   ```bash
+   # Standard mode (type commands or use /talk for one-off voice)
+   cargo run -p cli
 
-Start directly in Push-to-Talk voice mode:
-```bash
-cargo run -p cli -- --voice
-```
-
-### Voice Controls (Phase 2)
-* `/voice`: Toggle continuous Push-to-Talk mode (press **Enter** to start recording, **Enter** again to stop & transcribe).
-* `/talk`: Record a single voice command while staying in text mode.
-
-### Example Commands
-* **Storage & Folders**:
-  * `"How much storage does each folder in my Documents use?"`
-  * `"Check all folders in C:\arthur_antigravity_shi and list their sizes."`
-* **Files**:
-  * `"Find all PDF files in my Downloads folder."`
-  * `"Read the first few lines of notes.txt in my workspace."`
-* **System**:
-  * `"Show me the current disk usage across all drives."`
-  * `"What processes are taking up the most memory right now?"`
-  * `"What is my laptop battery status?"`
-* **Actions (Interactive Confirmation Required)**:
-  * `"Move C:\arthur_antigravity_shi\file.txt to C:\arthur_antigravity_shi\archive\file.txt"`
-  * `"Delete old_log.txt from C:\arthur_antigravity_shi"` *(Moves safely to Recycle Bin)*
-  * `"Open notepad"`
+   # Or launch directly into Push-to-Talk voice mode
+   cargo run -p cli -- --voice
+   ```
+   *(On Windows, you can also double-click `run_arthur.bat` to launch automatically).*
 
 ---
 
-## Future Phases (How Later Features Plug In)
+## 💬 Things You Can Ask Arthur
 
-The architecture is built from first principles with trait-based decoupling so future phases require **zero changes to the core engine**:
+Here are some real prompts Arthur handles out-of-the-box:
 
-1. **Voice Input (STT)** — *Implemented in Phase 2*:
-   * `core/src/voice.rs` captures microphone audio via `cpal`, resamples to 16 kHz mono, and transcribes locally via `whisper-rs` (`ggml-base.en.bin`).
-2. **Voice Output (TTS)**:
-   * Implement `OutputSink` with `Piper TTS` (`piper.exe`) running as a fast local subprocess using ONNX voices.
-3. **Wake-Word & VAD**:
-   * Wrap `InputSource` with `openWakeWord` to listen for trigger phrases (e.g. *"Hey Arthur"*) before activating transcription.
-4. **System Tray Daemon**:
-   * Replace `cli/src/main.rs` with a background daemon using `tray-icon` that provides a floating HUD or global keyboard shortcut.
-5. **RAG & Memory**:
-   * Augment `memory.rs` with sqlite-vec / local embeddings to index personal notes and files for semantic retrieval.
+* **Storage & Cleanup:**
+  * *"How much space is each folder in my Documents directory using?"*
+  * *"Check my C: drive and tell me how much storage is free."*
+* **Finding & Reading Files:**
+  * *"Find all PDF files in my Downloads folder."*
+  * *"Show me the first few lines of my notes.txt file."*
+* **System Stats:**
+  * *"What processes are eating up the most memory right now?"*
+  * *"Is my laptop plugged in, and what's my battery percentage?"*
+* **Actions (Interactive approval prompt will pop up):**
+  * *"Open notepad"*
+  * *"Move old_report.pdf to the archive folder"*
+  * *"Delete test_file.tmp from my workspace"* *(safely sent to Recycle Bin)*
+
+---
+
+## 🗺️ What's Next (Roadmap)
+
+I am building Arthur GPT in focused, modular phases:
+
+- [x] **Phase 1: Core Engine & Interactive CLI** — Sandboxed tool calling, Ollama client, safety confirmations, SQLite history.
+- [x] **Phase 2: Offline Voice Input (STT)** — Hardware mic capture via `cpal` + local `whisper-rs` Push-to-Talk.
+- [ ] **Phase 3: Offline Voice Output (TTS)** — Speaking responses aloud using a local `Piper TTS` subprocess with ONNX voices.
+- [ ] **Phase 4: Wake-Word & Voice Activity Detection (VAD)** — Always-listening mode triggered by *"Hey Arthur"*.
+- [ ] **Phase 5: Background Daemon & System Tray** — Minimizing to the system tray with a global hotkey HUD.
+- [ ] **Phase 6: Local Vector Memory & RAG** — Indexing personal notes using local embeddings (`sqlite-vec`) for semantic recall.
+
+---
+
+## 📜 License
+
+This project is open-source under the [MIT License](LICENSE). Feel free to use, modify, and build upon it!

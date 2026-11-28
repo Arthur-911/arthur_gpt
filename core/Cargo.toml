@@ -2,6 +2,10 @@
 name = "core"
 version = "0.1.0"
 edition = "2021"
+description = "Core library for Arthur GPT: tool-calling engine, local LLM client, sandbox, and Whisper voice transcription"
+authors = ["Arthur"]
+license = "MIT"
+repository = "https://github.com/Arthur-911/arthur_gpt"
 
 [lib]
 doctest = false
