@@ -38,6 +38,12 @@ impl ToolRegistry {
         self.tools.get(name).cloned()
     }
 
+    pub fn tool_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.tools.keys().cloned().collect();
+        names.sort();
+        names
+    }
+
     pub fn schemas(&self) -> Vec<serde_json::Value> {
         let mut schemas = Vec::new();
         for tool in self.tools.values() {

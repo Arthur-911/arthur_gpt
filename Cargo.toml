@@ -3,5 +3,6 @@ members = [
     "core",
     "cli",
     "tray",
+    "gui",
 ]
 resolver = "2"

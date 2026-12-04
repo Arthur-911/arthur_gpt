@@ -51,6 +51,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$stage\target\release" | Out-Null
           Copy-Item "target\release\cli.exe" "$stage\target\release\cli.exe"
           Copy-Item "target\release\tray.exe" "$stage\target\release\tray.exe"
+          Copy-Item "target\release\gui.exe" "$stage\target\release\gui.exe"
           Copy-Item "config.toml", "README.md", "LICENSE", "run_arthur.bat", "run_arthur_tray.bat" "$stage\"
           Compress-Archive -Path "$stage\*" -DestinationPath "arthur_gpt-windows-x86_64.zip" -Force
 

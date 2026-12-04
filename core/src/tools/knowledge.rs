@@ -1,5 +1,5 @@
 use crate::permissions::PermissionLevel;
-use crate::rag::RagEngine;
+use crate::rag::{RagEngine, SearchFilter};
 use crate::sandbox::Sandbox;
 use crate::tools::Tool;
 use anyhow::{Context, Result};
@@ -87,6 +87,12 @@ struct SearchNotesArgs {
     query: String,
     #[schemars(description = "Optional max number of matching excerpts to return (default 5, max 10)")]
     limit: Option<usize>,
+    #[schemars(description = "Optional file extension filter without dot (e.g. 'md', 'rs', 'txt')")]
+    extension: Option<String>,
+    #[schemars(description = "Optional folder or filename substring filter")]
+    path_prefix: Option<String>,
+    #[schemars(description = "Optional topic or section heading filter")]
+    topic: Option<String>,
 }
 
 pub struct SearchNotesTool {
@@ -121,8 +127,14 @@ impl Tool for SearchNotesTool {
         let args: SearchNotesArgs =
             serde_json::from_value(args).context("Invalid arguments for search_notes")?;
         let top_k = args.limit.unwrap_or(5).clamp(1, 10);
+        let filter = SearchFilter {
+            extension: args.extension,
+            path_prefix: args.path_prefix,
+            topic: args.topic,
+            min_score: None,
+        };
 
-        let hits = self.rag.search(&args.query, top_k).await?;
+        let hits = self.rag.search_filtered(&args.query, top_k, &filter).await?;
         if hits.is_empty() {
             let (total_files, total_chunks) = self.rag.stats().unwrap_or((0, 0));
             return Ok(format!(
@@ -140,9 +152,9 @@ impl Tool for SearchNotesTool {
         let mut lines = vec![format!("Top {} note matches ({}):", hits.len(), mode)];
         for (idx, hit) in hits.iter().enumerate() {
             lines.push(format!(
-                "[{}] {} (chunk #{}, score: {:.3}):\n{}",
+                "[{}] Source: {} (chunk #{}, score: {:.3}):\n{}",
                 idx + 1,
-                hit.file_path,
+                hit.citation(),
                 hit.chunk_index,
                 hit.score,
                 hit.content

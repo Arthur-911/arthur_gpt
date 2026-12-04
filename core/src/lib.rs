@@ -1,8 +1,10 @@
 pub mod brain;
 pub mod config;
+pub mod eval;
 pub mod llm;
 pub mod memory;
 pub mod permissions;
+pub mod plugins;
 pub mod rag;
 pub mod sandbox;
 pub mod tools;
@@ -61,6 +63,18 @@ pub fn create_default_brain(config: Config) -> Result<Brain> {
     registry.register(Arc::new(OpenAppTool::new(Arc::clone(&sandbox))));
     registry.register(Arc::new(MoveFileTool::new(Arc::clone(&sandbox))));
     registry.register(Arc::new(DeleteFileTool::new(Arc::clone(&sandbox))));
+
+    // Discover external plugins from config.plugins_dir without modifying core
+    for plugin_tool in plugins::load_plugins_from_dir(&config.plugins_dir) {
+        if registry.get(plugin_tool.name()).is_some() {
+            tracing::warn!(
+                "Skipping external plugin '{}': collides with existing built-in tool name",
+                plugin_tool.name()
+            );
+            continue;
+        }
+        registry.register(plugin_tool);
+    }
 
     Ok(Brain::new(config, registry, memory))
 }

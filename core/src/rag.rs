@@ -38,6 +38,144 @@ pub struct SearchHit {
     pub content: String,
     pub score: f32,
     pub used_semantic: bool,
+    pub section_title: String,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub extension: String,
+}
+
+impl SearchHit {
+    /// Format a human-readable source citation (e.g. `notes.md:12-28 [Architecture]`).
+    pub fn citation(&self) -> String {
+        if self.file_path.starts_with("memory://") {
+            self.file_path.clone()
+        } else if self.section_title.is_empty() {
+            format!("{}:{}-{}", self.file_path, self.start_line, self.end_line)
+        } else {
+            format!(
+                "{}:{}-{} [{}]",
+                self.file_path, self.start_line, self.end_line, self.section_title
+            )
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DocumentChunk {
+    pub content: String,
+    pub section_title: String,
+    pub start_line: usize,
+    pub end_line: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SearchFilter {
+    pub extension: Option<String>,
+    pub path_prefix: Option<String>,
+    pub topic: Option<String>,
+    pub min_score: Option<f32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RagEvalCase {
+    pub query: String,
+    pub expected_path_substr: String,
+    pub filter: SearchFilter,
+}
+
+#[derive(Debug, Clone)]
+pub struct RagEvalReport {
+    pub total_cases: usize,
+    pub hits_at_k: usize,
+    pub recall_at_k: f32,
+    pub precision_at_k: f32,
+    pub mrr: f32,
+}
+
+/// Structure-aware document chunker that preserves Markdown headings and line ranges.
+pub fn chunk_document(text: &str, max_chars: usize, overlap_chars: usize) -> Vec<DocumentChunk> {
+    if text.trim().is_empty() || max_chars == 0 {
+        return Vec::new();
+    }
+
+    let lines: Vec<&str> = text.lines().collect();
+    let mut chunks = Vec::new();
+    let mut current_section = String::new();
+    let mut buf = String::new();
+    let mut buf_start_line = 1usize;
+
+    let flush_buf = |buf: &mut String,
+                     start_line: usize,
+                     end_line: usize,
+                     section: &str,
+                     out: &mut Vec<DocumentChunk>| {
+        let trimmed = buf.trim();
+        if trimmed.is_empty() {
+            buf.clear();
+            return;
+        }
+        if trimmed.chars().count() <= max_chars {
+            out.push(DocumentChunk {
+                content: trimmed.to_string(),
+                section_title: section.to_string(),
+                start_line,
+                end_line: end_line.max(start_line),
+            });
+        } else {
+            for piece in chunk_text(trimmed, max_chars, overlap_chars) {
+                out.push(DocumentChunk {
+                    content: piece,
+                    section_title: section.to_string(),
+                    start_line,
+                    end_line: end_line.max(start_line),
+                });
+            }
+        }
+        buf.clear();
+    };
+
+    for (idx, line) in lines.iter().enumerate() {
+        let line_no = idx + 1;
+        let trimmed = line.trim();
+
+        if trimmed.starts_with('#') {
+            let heading = trimmed.trim_start_matches('#').trim();
+            if !heading.is_empty() {
+                if !buf.trim().is_empty() {
+                    flush_buf(&mut buf, buf_start_line, line_no.saturating_sub(1), &current_section, &mut chunks);
+                }
+                current_section = heading.to_string();
+                buf_start_line = line_no;
+            }
+        }
+
+        if buf.is_empty() {
+            buf_start_line = line_no;
+        }
+
+        let projected = buf.chars().count() + line.chars().count() + 1;
+        if projected > max_chars && !buf.trim().is_empty() {
+            flush_buf(&mut buf, buf_start_line, line_no.saturating_sub(1), &current_section, &mut chunks);
+            buf_start_line = line_no;
+        }
+
+        if !buf.is_empty() {
+            buf.push('\n');
+        }
+        buf.push_str(line);
+
+        // Prefer natural paragraph breaks once chunk is reasonably full
+        if trimmed.is_empty() && buf.chars().count() >= (max_chars * 2) / 3 {
+            flush_buf(&mut buf, buf_start_line, line_no, &current_section, &mut chunks);
+            buf_start_line = line_no + 1;
+        }
+    }
+
+    if !buf.trim().is_empty() {
+        flush_buf(&mut buf, buf_start_line, lines.len().max(1), &current_section, &mut chunks);
+    }
+
+    chunks
 }
 
 /// Split text into overlapping character chunks aligned to whitespace boundaries where possible.
@@ -247,14 +385,26 @@ impl RagEngine {
                 continue;
             };
             let text = String::from_utf8_lossy(&raw_bytes);
-            let chunks = chunk_text(&text, CHUNK_MAX_CHARS, CHUNK_OVERLAP_CHARS);
+            let chunks = chunk_document(&text, CHUNK_MAX_CHARS, CHUNK_OVERLAP_CHARS);
             if chunks.is_empty() {
                 continue;
             }
 
+            let ext = file_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_lowercase())
+                .unwrap_or_default();
+            let file_name = file_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_string();
+
+            let chunk_texts: Vec<String> = chunks.iter().map(|c| c.content.clone()).collect();
             let mut chunk_embeddings: Vec<Option<Vec<u8>>> = vec![None; chunks.len()];
             if embeddings_available {
-                for (batch_idx, batch) in chunks.chunks(EMBED_BATCH_SIZE).enumerate() {
+                for (batch_idx, batch) in chunk_texts.chunks(EMBED_BATCH_SIZE).enumerate() {
                     let batch_vec = batch.to_vec();
                     match self.llm.embed(&self.embed_model, &batch_vec).await {
                         Ok(vecs) if vecs.len() == batch_vec.len() => {
@@ -294,19 +444,26 @@ impl RagEngine {
                     "DELETE FROM knowledge_chunks WHERE file_path = ?1",
                     params![&path_key],
                 )?;
-                for (idx, (chunk_text_val, emb_blob)) in
+                for (idx, (doc_chunk, emb_blob)) in
                     chunks.iter().zip(chunk_embeddings.iter()).enumerate()
                 {
                     let model_label = emb_blob.as_ref().map(|_| self.embed_model.as_str());
                     tx.execute(
-                        "INSERT INTO knowledge_chunks (file_path, chunk_index, content, embedding, embed_model)
-                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        "INSERT INTO knowledge_chunks
+                         (file_path, chunk_index, content, embedding, embed_model, extension, file_name, section_title, start_line, end_line, modified_unix)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                         params![
                             &path_key,
                             idx as i64,
-                            chunk_text_val,
+                            &doc_chunk.content,
                             emb_blob.as_deref(),
-                            model_label
+                            model_label,
+                            &ext,
+                            &file_name,
+                            &doc_chunk.section_title,
+                            doc_chunk.start_line as i64,
+                            doc_chunk.end_line as i64,
+                            modified_unix
                         ],
                     )?;
                 }
@@ -369,9 +526,18 @@ impl RagEngine {
         for (idx, (chunk, emb)) in chunks.iter().zip(embeddings.iter()).enumerate() {
             let model_label = emb.as_ref().map(|_| self.embed_model.as_str());
             tx.execute(
-                "INSERT INTO knowledge_chunks (file_path, chunk_index, content, embedding, embed_model)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![&key, idx as i64, chunk, emb.as_deref(), model_label],
+                "INSERT INTO knowledge_chunks
+                 (file_path, chunk_index, content, embedding, embed_model, extension, file_name, section_title, start_line, end_line, modified_unix)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'memory', ?6, ?7, 1, 1, 0)",
+                params![
+                    &key,
+                    idx as i64,
+                    chunk,
+                    emb.as_deref(),
+                    model_label,
+                    topic.trim(),
+                    topic.trim()
+                ],
             )?;
         }
         tx.commit()?;
@@ -381,6 +547,16 @@ impl RagEngine {
 
     /// Retrieve top-K matching chunks using cosine similarity (or lexical fallback).
     pub async fn search(&self, query: &str, top_k: usize) -> Result<Vec<SearchHit>> {
+        self.search_filtered(query, top_k, &SearchFilter::default()).await
+    }
+
+    /// Retrieve top-K matching chunks filtered by metadata (`extension`, `path_prefix`, `topic`, `min_score`).
+    pub async fn search_filtered(
+        &self,
+        query: &str,
+        top_k: usize,
+        filter: &SearchFilter,
+    ) -> Result<Vec<SearchHit>> {
         let trimmed = query.trim();
         if trimmed.is_empty() || top_k == 0 {
             return Ok(Vec::new());
@@ -393,14 +569,32 @@ impl RagEngine {
             .ok()
             .and_then(|mut v| v.pop());
 
-        let rows: Vec<(String, usize, String, Option<Vec<u8>>)> = {
+        let ext_filter = filter
+            .extension
+            .as_ref()
+            .map(|e| e.trim().trim_start_matches('.').to_lowercase())
+            .filter(|e| !e.is_empty());
+        let path_filter = filter
+            .path_prefix
+            .as_ref()
+            .map(|p| p.trim().to_lowercase())
+            .filter(|p| !p.is_empty());
+        let topic_filter = filter
+            .topic
+            .as_ref()
+            .map(|t| t.trim().to_lowercase())
+            .filter(|t| !t.is_empty());
+
+        let rows: Vec<(String, usize, String, Option<Vec<u8>>, String, usize, usize, String)> = {
             let conn = self
                 .memory
                 .conn()
                 .lock()
                 .map_err(|e| anyhow::anyhow!("Database mutex poisoned: {}", e))?;
             let mut stmt = conn.prepare(
-                "SELECT file_path, chunk_index, content, embedding FROM knowledge_chunks",
+                "SELECT file_path, chunk_index, content, embedding,
+                        COALESCE(section_title, ''), COALESCE(start_line, 1), COALESCE(end_line, 1), COALESCE(extension, '')
+                 FROM knowledge_chunks",
             )?;
             let mapped = stmt.query_map([], |row| {
                 Ok((
@@ -408,39 +602,70 @@ impl RagEngine {
                     row.get::<_, i64>(1)? as usize,
                     row.get::<_, String>(2)?,
                     row.get::<_, Option<Vec<u8>>>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, i64>(5)? as usize,
+                    row.get::<_, i64>(6)? as usize,
+                    row.get::<_, String>(7)?,
                 ))
             })?;
-            mapped.filter_map(|r| r.ok()).collect()
+            mapped
+                .filter_map(|r| r.ok())
+                .filter(|(fp, _, _, _, sec, _, _, ext)| {
+                    if let Some(ref want_ext) = ext_filter {
+                        if ext.to_lowercase() != *want_ext {
+                            return false;
+                        }
+                    }
+                    if let Some(ref want_prefix) = path_filter {
+                        if !fp.to_lowercase().contains(want_prefix) {
+                            return false;
+                        }
+                    }
+                    if let Some(ref want_topic) = topic_filter {
+                        let topic_match = fp.to_lowercase().contains(want_topic)
+                            || sec.to_lowercase().contains(want_topic);
+                        if !topic_match {
+                            return false;
+                        }
+                    }
+                    true
+                })
+                .collect()
         };
 
+        let min_score = filter.min_score.unwrap_or(0.0);
         let mut hits: Vec<SearchHit> = rows
             .into_iter()
-            .filter_map(|(file_path, chunk_index, content, emb_blob)| {
-                let lex = lexical_score(trimmed, &content);
-                if let (Some(ref qv), Some(ref blob)) = (&query_vec, &emb_blob) {
-                    let dv = decode_embedding(blob);
-                    let cos = cosine_similarity(qv, &dv);
-                    // Hybrid score favors semantic similarity with a small exact-term boost
-                    let combined = cos * 0.85 + lex * 0.15;
+            .filter_map(
+                |(file_path, chunk_index, content, emb_blob, section_title, start_line, end_line, extension)| {
+                    let lex = lexical_score(trimmed, &content);
+                    let (score, used_semantic) = if let (Some(ref qv), Some(ref blob)) = (&query_vec, &emb_blob) {
+                        let dv = decode_embedding(blob);
+                        let cos = cosine_similarity(qv, &dv);
+                        (cos * 0.85 + lex * 0.15, true)
+                    } else if lex > 0.0 {
+                        (lex, false)
+                    } else {
+                        return None;
+                    };
+
+                    if score < min_score {
+                        return None;
+                    }
+
                     Some(SearchHit {
                         file_path,
                         chunk_index,
                         content,
-                        score: combined,
-                        used_semantic: true,
+                        score,
+                        used_semantic,
+                        section_title,
+                        start_line,
+                        end_line,
+                        extension,
                     })
-                } else if lex > 0.0 {
-                    Some(SearchHit {
-                        file_path,
-                        chunk_index,
-                        content,
-                        score: lex,
-                        used_semantic: false,
-                    })
-                } else {
-                    None
-                }
-            })
+                },
+            )
             .collect();
 
         hits.sort_by(|a, b| {
@@ -463,6 +688,60 @@ impl RagEngine {
             conn.query_row("SELECT COUNT(*) FROM knowledge_chunks", [], |r| r.get(0))?;
         Ok((files as usize, chunks as usize))
     }
+}
+
+/// Evaluate RAG retrieval quality across labeled queries using Recall@K, Precision@K, and MRR.
+pub async fn evaluate_rag(
+    rag: &RagEngine,
+    cases: &[RagEvalCase],
+    top_k: usize,
+) -> Result<RagEvalReport> {
+    if cases.is_empty() || top_k == 0 {
+        return Ok(RagEvalReport {
+            total_cases: 0,
+            hits_at_k: 0,
+            recall_at_k: 0.0,
+            precision_at_k: 0.0,
+            mrr: 0.0,
+        });
+    }
+
+    let mut hits_at_k = 0usize;
+    let mut sum_precision = 0.0_f32;
+    let mut sum_rr = 0.0_f32;
+
+    for case in cases {
+        let hits = rag.search_filtered(&case.query, top_k, &case.filter).await?;
+        let needle = case.expected_path_substr.to_lowercase();
+
+        let relevant_count = hits
+            .iter()
+            .filter(|h| h.file_path.to_lowercase().contains(&needle))
+            .count();
+
+        if relevant_count > 0 {
+            hits_at_k += 1;
+        }
+        if !hits.is_empty() {
+            sum_precision += relevant_count as f32 / hits.len() as f32;
+        }
+
+        if let Some(rank_idx) = hits
+            .iter()
+            .position(|h| h.file_path.to_lowercase().contains(&needle))
+        {
+            sum_rr += 1.0 / (rank_idx + 1) as f32;
+        }
+    }
+
+    let total = cases.len() as f32;
+    Ok(RagEvalReport {
+        total_cases: cases.len(),
+        hits_at_k,
+        recall_at_k: hits_at_k as f32 / total,
+        precision_at_k: sum_precision / total,
+        mrr: sum_rr / total,
+    })
 }
 
 #[cfg(test)]
@@ -612,5 +891,70 @@ mod tests {
         let hits = rag.search("SQLite sandboxing", 3).await.expect("search");
         assert!(!hits.is_empty());
         assert!(hits[0].file_path.ends_with("architecture.md"));
+    }
+
+    #[tokio::test]
+    async fn test_rag_chunking_metadata_filtering_citations_and_eval() {
+        let dir = tempdir().expect("tempdir");
+        let notes_dir = dir.path().join("kb");
+        std::fs::create_dir(&notes_dir).expect("mkdir");
+
+        std::fs::write(
+            notes_dir.join("security.md"),
+            "# Sandbox\nPath traversal is blocked.\n\n# Audit\nEvery tool call is logged in SQLite.",
+        )
+        .expect("write md");
+        std::fs::write(
+            notes_dir.join("server.txt"),
+            "Deployment port is 8443 and TLS is enabled.",
+        )
+        .expect("write txt");
+
+        let sandbox = Sandbox::new(&[notes_dir.clone()]).expect("sandbox");
+        let memory = Memory::new(&dir.path().join("eval_rag.db")).expect("memory");
+        let llm = OllamaClient::new("http://127.0.0.1:19999", "qwen2.5:3b");
+        let rag = RagEngine::new(memory, llm, "nomic-embed-text");
+
+        rag.index_directory(&sandbox, &notes_dir)
+            .await
+            .expect("index");
+
+        // Verify metadata filtering by extension (.md only)
+        let md_hits = rag
+            .search_filtered(
+                "SQLite audit",
+                5,
+                &SearchFilter {
+                    extension: Some("md".to_string()),
+                    ..SearchFilter::default()
+                },
+            )
+            .await
+            .expect("filtered search");
+        assert_eq!(md_hits.len(), 1);
+        assert_eq!(md_hits[0].extension, "md");
+        assert_eq!(md_hits[0].section_title, "Audit");
+        assert!(md_hits[0].citation().contains("security.md:"));
+        assert!(md_hits[0].citation().contains("[Audit]"));
+
+        // Evaluate retrieval quality across benchmark cases
+        let cases = vec![
+            RagEvalCase {
+                query: "SQLite audit logged".to_string(),
+                expected_path_substr: "security.md".to_string(),
+                filter: SearchFilter::default(),
+            },
+            RagEvalCase {
+                query: "Deployment port 8443 TLS".to_string(),
+                expected_path_substr: "server.txt".to_string(),
+                filter: SearchFilter::default(),
+            },
+        ];
+
+        let report = evaluate_rag(&rag, &cases, 2).await.expect("eval");
+        assert_eq!(report.total_cases, 2);
+        assert_eq!(report.hits_at_k, 2);
+        assert!((report.recall_at_k - 1.0).abs() < 1e-6);
+        assert!((report.mrr - 1.0).abs() < 1e-6);
     }
 }

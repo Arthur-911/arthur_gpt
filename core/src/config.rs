@@ -38,6 +38,8 @@ pub struct Config {
     pub watcher_battery_threshold: f32,
     #[serde(default = "default_watcher_disk_min_gb")]
     pub watcher_disk_min_gb: u64,
+    #[serde(default = "default_plugins_dir")]
+    pub plugins_dir: PathBuf,
 }
 
 fn default_model() -> String {
@@ -109,6 +111,10 @@ fn default_watcher_disk_min_gb() -> u64 {
     10
 }
 
+fn default_plugins_dir() -> PathBuf {
+    PathBuf::from("plugins")
+}
+
 fn default_allowed_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Ok(profile) = std::env::var("USERPROFILE") {
@@ -146,6 +152,7 @@ impl Default for Config {
             watcher_interval_secs: default_watcher_interval_secs(),
             watcher_battery_threshold: default_watcher_battery_threshold(),
             watcher_disk_min_gb: default_watcher_disk_min_gb(),
+            plugins_dir: default_plugins_dir(),
         }
     }
 }
@@ -157,6 +164,14 @@ impl Config {
         let config: Config = toml::from_str(&content)
             .with_context(|| format!("Failed to parse config file at {:?}", path))?;
         Ok(config)
+    }
+
+    pub fn save_to_file(&self, path: &Path) -> Result<()> {
+        let serialized = toml::to_string_pretty(self)
+            .context("Failed to serialize config to TOML")?;
+        std::fs::write(path, serialized)
+            .with_context(|| format!("Failed to write config file at {:?}", path))?;
+        Ok(())
     }
 
     pub fn load_or_default(path: &Path) -> Self {
