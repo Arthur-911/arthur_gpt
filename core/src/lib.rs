@@ -58,7 +58,7 @@ pub fn create_default_brain(config: Config) -> Result<Brain> {
     registry.register(Arc::new(RememberFactTool::new(Arc::clone(&rag))));
 
     // Modifying (CONFIRM) tools
-    registry.register(Arc::new(OpenAppTool));
+    registry.register(Arc::new(OpenAppTool::new(Arc::clone(&sandbox))));
     registry.register(Arc::new(MoveFileTool::new(Arc::clone(&sandbox))));
     registry.register(Arc::new(DeleteFileTool::new(Arc::clone(&sandbox))));
 

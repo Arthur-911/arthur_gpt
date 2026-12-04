@@ -110,11 +110,18 @@ fn default_watcher_disk_min_gb() -> u64 {
 }
 
 fn default_allowed_roots() -> Vec<PathBuf> {
-    let mut roots = vec![PathBuf::from("C:\\arthur_antigravity_shi")];
+    let mut roots = Vec::new();
     if let Ok(profile) = std::env::var("USERPROFILE") {
         let p = PathBuf::from(profile);
+        let onedrive_docs = p.join("OneDrive").join("Documents");
+        if onedrive_docs.exists() {
+            roots.push(onedrive_docs);
+        }
         roots.push(p.join("Documents"));
         roots.push(p.join("Downloads"));
+    }
+    if roots.is_empty() {
+        roots.push(PathBuf::from("."));
     }
     roots
 }
@@ -153,6 +160,18 @@ impl Config {
     }
 
     pub fn load_or_default(path: &Path) -> Self {
-        Self::load_from_file(path).unwrap_or_default()
+        match Self::load_from_file(path) {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                if path.exists() {
+                    tracing::warn!(
+                        "Failed to parse config at {:?} ({}). Falling back to safe defaults.",
+                        path,
+                        e
+                    );
+                }
+                Self::default()
+            }
+        }
     }
 }

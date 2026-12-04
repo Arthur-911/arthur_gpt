@@ -224,7 +224,11 @@ impl RagEngine {
             let path_key = file_path.to_string_lossy().to_string();
 
             let unchanged = {
-                let conn = self.memory.conn().lock().unwrap();
+                let conn = self
+                    .memory
+                    .conn()
+                    .lock()
+                    .map_err(|e| anyhow::anyhow!("Database mutex poisoned: {}", e))?;
                 let mut stmt = conn.prepare(
                     "SELECT modified_unix, size_bytes FROM knowledge_files WHERE path = ?1",
                 )?;
@@ -280,7 +284,11 @@ impl RagEngine {
             }
 
             {
-                let mut conn = self.memory.conn().lock().unwrap();
+                let mut conn = self
+                    .memory
+                    .conn()
+                    .lock()
+                    .map_err(|e| anyhow::anyhow!("Database mutex poisoned: {}", e))?;
                 let tx = conn.transaction()?;
                 tx.execute(
                     "DELETE FROM knowledge_chunks WHERE file_path = ?1",
@@ -348,7 +356,11 @@ impl RagEngine {
             }
         }
 
-        let mut conn = self.memory.conn().lock().unwrap();
+        let mut conn = self
+            .memory
+            .conn()
+            .lock()
+            .map_err(|e| anyhow::anyhow!("Database mutex poisoned: {}", e))?;
         let tx = conn.transaction()?;
         tx.execute(
             "DELETE FROM knowledge_chunks WHERE file_path = ?1",
@@ -382,7 +394,11 @@ impl RagEngine {
             .and_then(|mut v| v.pop());
 
         let rows: Vec<(String, usize, String, Option<Vec<u8>>)> = {
-            let conn = self.memory.conn().lock().unwrap();
+            let conn = self
+                .memory
+                .conn()
+                .lock()
+                .map_err(|e| anyhow::anyhow!("Database mutex poisoned: {}", e))?;
             let mut stmt = conn.prepare(
                 "SELECT file_path, chunk_index, content, embedding FROM knowledge_chunks",
             )?;
@@ -437,7 +453,11 @@ impl RagEngine {
     }
 
     pub fn stats(&self) -> Result<(usize, usize)> {
-        let conn = self.memory.conn().lock().unwrap();
+        let conn = self
+            .memory
+            .conn()
+            .lock()
+            .map_err(|e| anyhow::anyhow!("Database mutex poisoned: {}", e))?;
         let files: i64 = conn.query_row("SELECT COUNT(*) FROM knowledge_files", [], |r| r.get(0))?;
         let chunks: i64 =
             conn.query_row("SELECT COUNT(*) FROM knowledge_chunks", [], |r| r.get(0))?;

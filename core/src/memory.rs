@@ -58,7 +58,10 @@ impl Memory {
     }
 
     pub fn log_message(&self, session_id: &str, role: &str, content: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| anyhow::anyhow!("Database mutex poisoned: {}", e))?;
         conn.execute(
             "INSERT INTO messages (session_id, role, content) VALUES (?1, ?2, ?3)",
             params![session_id, role, content],
@@ -67,7 +70,10 @@ impl Memory {
     }
 
     pub fn log_tool_call(&self, session_id: &str, tool_name: &str, args: &str, result: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| anyhow::anyhow!("Database mutex poisoned: {}", e))?;
         conn.execute(
             "INSERT INTO tool_calls (session_id, tool_name, args, result) VALUES (?1, ?2, ?3, ?4)",
             params![session_id, tool_name, args, result],

@@ -40,6 +40,12 @@ impl Sandbox {
     }
 
     pub fn check_path(&self, raw_path: &Path) -> Result<PathBuf> {
+        if let Ok(meta) = std::fs::symlink_metadata(raw_path) {
+            if meta.file_type().is_symlink() {
+                bail!("Symlinks are not permitted: {:?}", raw_path);
+            }
+        }
+
         let canonical = std::fs::canonicalize(raw_path)
             .with_context(|| format!("Path does not exist or cannot be accessed: {:?}", raw_path))?;
         let norm = strip_verbatim(&canonical);
@@ -69,16 +75,23 @@ impl Sandbox {
             }
         }
 
-        let mut ancestor = raw_path.parent();
-        while let Some(parent) = ancestor {
+        let mut trailing_components = Vec::new();
+        let mut current = raw_path;
+        while let Some(parent) = current.parent() {
+            let name = current
+                .file_name()
+                .context("Destination path must have a valid file name")?;
+            trailing_components.push(name.to_os_string());
+
             if parent.exists() {
                 let canonical_parent = self.check_path(parent)?;
-                let file_name = raw_path
-                    .file_name()
-                    .context("Destination path must have a file name")?;
-                return Ok(canonical_parent.join(file_name));
+                let mut resolved = canonical_parent;
+                for comp in trailing_components.into_iter().rev() {
+                    resolved.push(comp);
+                }
+                return Ok(resolved);
             }
-            ancestor = parent.parent();
+            current = parent;
         }
 
         bail!("No valid ancestor directory exists for destination path: {:?}", raw_path)
@@ -124,6 +137,12 @@ mod tests {
         let dest = dir.path().join("new_file.txt");
         let checked = sandbox.check_destination_path(&dest);
         assert!(checked.is_ok(), "Non-existent destination in allowed root must pass");
+
+        let nested_dest = dir.path().join("nested").join("sub").join("new_file.txt");
+        let checked_nested = sandbox
+            .check_destination_path(&nested_dest)
+            .expect("Nested non-existent destination must preserve subdirectories");
+        assert!(checked_nested.ends_with(Path::new("nested").join("sub").join("new_file.txt")));
     }
 
     #[test]

@@ -2,7 +2,6 @@ model = "qwen2.5:3b"
 embed_model = "nomic-embed-text"
 ollama_url = "http://127.0.0.1:11434"
 allowed_roots = [
-    "C:\\arthur_antigravity_shi",
     "C:\\Users\\kallo\\OneDrive\\Documents",
     "C:\\Users\\kallo\\Documents",
     "C:\\Users\\kallo\\Downloads"

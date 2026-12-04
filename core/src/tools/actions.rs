@@ -1,7 +1,7 @@
 use crate::permissions::PermissionLevel;
 use crate::sandbox::Sandbox;
 use crate::tools::Tool;
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use schemars::{schema_for, JsonSchema};
 use serde::Deserialize;
@@ -9,17 +9,96 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
+const ALLOWED_APP_NAMES: &[&str] = &[
+    "notepad",
+    "notepad.exe",
+    "calc",
+    "calc.exe",
+    "calculator",
+    "mspaint",
+    "mspaint.exe",
+    "explorer",
+    "explorer.exe",
+    "snippingtool",
+    "snippingtool.exe",
+    "code",
+    "chrome",
+    "msedge",
+    "firefox",
+    "vlc",
+    "spotify",
+];
+
+const BLOCKED_OPEN_EXTENSIONS: &[&str] = &[
+    "exe", "bat", "cmd", "ps1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "msi", "scr", "com",
+    "hta", "cpl", "reg", "lnk",
+];
+
 // ---------------------------------------------------------------------------
 // 1. open_app
 // ---------------------------------------------------------------------------
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct OpenAppArgs {
-    #[schemars(description = "Application name, executable, URL, or document path to open")]
+    #[schemars(description = "Allowlisted application name, http/https URL, or sandboxed document path to open")]
     target: String,
 }
 
-pub struct OpenAppTool;
+pub struct OpenAppTool {
+    sandbox: Arc<Sandbox>,
+}
+
+impl OpenAppTool {
+    pub fn new(sandbox: Arc<Sandbox>) -> Self {
+        Self { sandbox }
+    }
+}
+
+fn validate_open_target(target: &str, sandbox: &Sandbox) -> Result<String> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        bail!("Invalid empty or control-character target");
+    }
+
+    // Block UNC / network share paths (prevents NTLM credential leaks on Windows)
+    if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
+        bail!("UNC/network paths are not permitted in open_app: '{}'", trimmed);
+    }
+
+    // If it looks like a URI scheme, only allow http:// or https://
+    if let Some(idx) = trimmed.find("://") {
+        let scheme = trimmed[..idx].to_lowercase();
+        if scheme == "http" || scheme == "https" {
+            return Ok(trimmed.to_string());
+        }
+        bail!("Unsupported URI scheme '{}://' in open_app", scheme);
+    }
+
+    // Block other Windows URI schemes like ms-msdt:, mailto:, etc.
+    if trimmed.contains(':') && !trimmed.chars().nth(1).is_some_and(|c| c == ':') {
+        bail!("Unsupported URI scheme in open_app: '{}'", trimmed);
+    }
+
+    // Allowlisted benign GUI application names
+    let lower = trimmed.to_lowercase();
+    if ALLOWED_APP_NAMES.contains(&lower.as_str()) {
+        return Ok(lower);
+    }
+
+    // Otherwise, must be a sandboxed non-executable document/folder path
+    let path = Path::new(trimmed);
+    let verified = sandbox.check_path(path)?;
+    if let Some(ext) = verified.extension().and_then(|e| e.to_str()) {
+        if BLOCKED_OPEN_EXTENSIONS.contains(&ext.to_lowercase().as_str()) {
+            bail!(
+                "Opening executable or script files ('.{}') is blocked for safety",
+                ext
+            );
+        }
+    }
+
+    Ok(verified.to_string_lossy().to_string())
+}
 
 #[async_trait]
 impl Tool for OpenAppTool {
@@ -28,7 +107,7 @@ impl Tool for OpenAppTool {
     }
 
     fn description(&self) -> &str {
-        "Open an application, URL, or document on the host PC (requires user confirmation)."
+        "Open an allowlisted application, http/https URL, or sandboxed document on the host PC (requires user confirmation)."
     }
 
     fn schema(&self) -> serde_json::Value {
@@ -43,9 +122,11 @@ impl Tool for OpenAppTool {
         let args: OpenAppArgs = serde_json::from_value(args)
             .context("Invalid arguments for open_app")?;
 
-        match open::that_detached(&args.target) {
-            Ok(()) => Ok(format!("Successfully launched '{}'", args.target)),
-            Err(e) => Ok(format!("Failed to launch '{}': {}", args.target, e)),
+        let validated_target = validate_open_target(&args.target, &self.sandbox)?;
+
+        match open::that_detached(&validated_target) {
+            Ok(()) => Ok(format!("Successfully launched '{}'", validated_target)),
+            Err(e) => Ok(format!("Failed to launch '{}': {}", validated_target, e)),
         }
     }
 }
@@ -107,6 +188,15 @@ impl Tool for MoveFileTool {
             verified_dest
         };
 
+        if final_dest.exists() {
+            bail!(
+                "Destination {:?} already exists. Refusing to overwrite existing file.",
+                final_dest
+            );
+        }
+
+        // Re-verify source immediately before rename to reduce TOCTOU window
+        let verified_source = self.sandbox.check_path(&verified_source)?;
         fs::rename(&verified_source, &final_dest)
             .with_context(|| format!("Failed to move {:?} to {:?}", verified_source, final_dest))?;
 
@@ -162,6 +252,7 @@ impl Tool for DeleteFileTool {
         let verified_path = self.sandbox.check_path(Path::new(&args.path))?;
 
         // Safety: ONLY send to trash/recycle bin, NEVER permanent fs::remove_file
+        let verified_path = self.sandbox.check_path(&verified_path)?;
         trash::delete(&verified_path)
             .with_context(|| format!("Failed to move {:?} to the Recycle Bin", verified_path))?;
 
@@ -169,5 +260,53 @@ impl Tool for DeleteFileTool {
             "File {:?} has been safely moved to the Recycle Bin.",
             verified_path
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn test_validate_open_target_blocks_unsafe_targets() {
+        let dir = tempdir().expect("tempdir");
+        let doc = dir.path().join("notes.txt");
+        let exe = dir.path().join("evil.exe");
+        fs::write(&doc, "hello").expect("write doc");
+        fs::write(&exe, "mz").expect("write exe");
+
+        let sandbox = Sandbox::new(&[dir.path().to_path_buf()]).expect("sandbox");
+
+        assert!(validate_open_target("notepad", &sandbox).is_ok());
+        assert!(validate_open_target("https://example.com", &sandbox).is_ok());
+        assert!(validate_open_target(&doc.to_string_lossy(), &sandbox).is_ok());
+
+        assert!(validate_open_target("cmd.exe", &sandbox).is_err());
+        assert!(validate_open_target("powershell", &sandbox).is_err());
+        assert!(validate_open_target("\\\\attacker\\share\\file", &sandbox).is_err());
+        assert!(validate_open_target("file:///C:/Windows/System32/cmd.exe", &sandbox).is_err());
+        assert!(validate_open_target(&exe.to_string_lossy(), &sandbox).is_err());
+    }
+
+    #[tokio::test]
+    async fn test_move_file_refuses_overwrite() {
+        let dir = tempdir().expect("tempdir");
+        let src = dir.path().join("src.txt");
+        let dst = dir.path().join("dst.txt");
+        fs::write(&src, "new").expect("write src");
+        fs::write(&dst, "existing").expect("write dst");
+
+        let sandbox = Arc::new(Sandbox::new(&[dir.path().to_path_buf()]).expect("sandbox"));
+        let tool = MoveFileTool::new(sandbox);
+        let res = tool
+            .run(serde_json::json!({
+                "source": src.to_string_lossy(),
+                "destination": dst.to_string_lossy()
+            }))
+            .await;
+
+        assert!(res.is_err(), "move_file must refuse to overwrite existing file");
+        assert_eq!(fs::read_to_string(&dst).expect("read dst"), "existing");
     }
 }
