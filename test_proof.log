@@ -1,0 +1,54 @@
+﻿**********************************************************************
+** Visual Studio 2022 Developer Command Prompt vError: Unknown error
+** Copyright (c) 2025 Microsoft Corporation
+**********************************************************************
+[vcvarsall.bat] Environment initialized for: 'x64'
+2f53c5a3e596987277f982f0048b7d5e0267846b
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 32 tests
+test brain::tests::test_brain_handles_invalid_llm_tool_calls ... ok
+test brain::tests::test_brain_rejects_malformed_model_responses ... ok
+test brain::tests::test_truncate_utf8_respects_char_boundaries ... ok
+test rag::tests::test_chunk_text_splits_with_overlap ... ok
+test rag::tests::test_embedding_encode_decode_roundtrip_and_cosine ... ok
+test rag::tests::test_rag_incremental_indexing_and_retrieval ... ok
+test rag::tests::test_rag_remember_and_lexical_fallback_search ... ok
+test rag::tests::test_rag_semantic_ranking_accuracy_and_top_k ... ok
+test sandbox::tests::test_sandbox_allowed_root_access ... ok
+test sandbox::tests::test_sandbox_disallowed_root_rejection ... ok
+test sandbox::tests::test_sandbox_nonexistent_destination_validation ... ok
+test sandbox::tests::test_sandbox_traversal_rejection ... ok
+test tools::actions::tests::test_delete_file_moves_to_recycle_bin_and_recovers ... ok
+test tools::actions::tests::test_delete_file_rejects_unauthorized_directory ... ok
+test tools::actions::tests::test_move_file_backup_and_recovery ... ok
+test tools::actions::tests::test_move_file_refuses_overwrite ... ok
+test tools::actions::tests::test_validate_open_target_blocks_unsafe_targets ... ok
+test tools::files::tests::test_file_tools_reject_unauthorized_directory ... ok
+test tools::files::tests::test_folder_sizes_calculation ... ok
+test tts::tests::test_parse_sample_rate_from_json ... ok
+test tts::tests::test_resample_and_expand_channels_doubles_rate_and_stereo ... ok
+test tts::tests::test_sanitize_for_speech_strips_markdown ... ok
+test vad::tests::test_earshot_detector_silent_frame ... ok
+test vad::tests::test_wake_word_combined_command ... ok
+test vad::tests::test_wake_word_no_match_and_boundary ... ok
+test vad::tests::test_wake_word_only ... ok
+test voice::tests::test_clean_transcript_removes_whisper_artifacts ... ok
+test voice::tests::test_resample_preserves_dc_and_length ... ok
+test voice::tests::test_stereo_to_mono_and_resample_48k_to_16k ... ok
+test watchers::tests::test_battery_watcher_hysteresis ... ok
+test watchers::tests::test_disk_watcher_deduplicates_until_recovery ... ok
+test watchers::tests::test_downloads_watcher_ignores_baseline_and_partial_files ... ok
+
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.52s
+
+
+running 1 test
+test tests::test_generate_tray_icon_rgba_dimensions ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
