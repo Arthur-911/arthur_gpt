@@ -433,4 +433,38 @@ mod tests {
             .await;
         assert!(read_res.is_err(), "read_text_file must reject unauthorized file");
     }
+
+    #[tokio::test]
+    async fn test_find_files_and_read_text_file_tools() {
+        let dir = tempdir().expect("tempdir");
+        let notes = dir.path().join("notes.md");
+        let code = dir.path().join("app.rs");
+        fs::write(&notes, "Line1: Arthur GPT safety test\nLine2: extra text").expect("write md");
+        fs::write(&code, "fn main() {}").expect("write rs");
+
+        let sandbox = Arc::new(Sandbox::new(&[dir.path().to_path_buf()]).expect("sandbox"));
+
+        let find_tool = FindFilesTool::new(Arc::clone(&sandbox));
+        let found = find_tool
+            .run(serde_json::json!({
+                "path": dir.path().to_string_lossy(),
+                "extension": "md",
+                "name_pattern": "note"
+            }))
+            .await
+            .expect("find_files");
+        assert!(found.contains("notes.md"));
+        assert!(!found.contains("app.rs"));
+
+        let read_tool = ReadTextFileTool::new(sandbox);
+        let read_out = read_tool
+            .run(serde_json::json!({
+                "path": notes.to_string_lossy(),
+                "max_bytes": 12
+            }))
+            .await
+            .expect("read_text_file");
+        assert!(read_out.starts_with("Line1: Arthu"));
+        assert!(read_out.contains("Output truncated at 12 bytes"));
+    }
 }

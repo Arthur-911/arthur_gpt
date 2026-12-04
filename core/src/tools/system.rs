@@ -212,3 +212,29 @@ impl Tool for BatteryStatusTool {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_system_tools_execute_safely() {
+        let disk_tool = DiskUsageTool;
+        assert_eq!(disk_tool.permission(), PermissionLevel::Safe);
+        let disk_out = disk_tool.run(serde_json::json!({})).await.expect("disk_usage");
+        assert!(!disk_out.is_empty());
+
+        let proc_tool = ListProcessesTool;
+        assert_eq!(proc_tool.permission(), PermissionLevel::Safe);
+        let proc_out = proc_tool
+            .run(serde_json::json!({ "limit": 5, "sort_by": "memory" }))
+            .await
+            .expect("list_processes");
+        assert!(proc_out.contains("Top"));
+
+        let bat_tool = BatteryStatusTool;
+        assert_eq!(bat_tool.permission(), PermissionLevel::Safe);
+        let bat_out = bat_tool.run(serde_json::json!({})).await.expect("battery_status");
+        assert!(!bat_out.is_empty());
+    }
+}

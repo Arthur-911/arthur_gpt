@@ -134,22 +134,46 @@ impl OllamaClient {
             .send()
             .await
             .map_err(|e| {
-                anyhow::anyhow!(
-                    "Cannot reach Ollama at {}. Is Ollama running? (Try running 'ollama serve'). Error: {}",
-                    self.base_url,
-                    e
-                )
+                if e.is_timeout() {
+                    anyhow::anyhow!(
+                        "Ollama request timed out at {} while running '{}'. The model may still be loading or overloaded.",
+                        self.base_url,
+                        self.model
+                    )
+                } else if e.is_connect() {
+                    anyhow::anyhow!(
+                        "Cannot connect to Ollama at {} (engine not running or crashed). Start it with 'ollama serve'. Error: {}",
+                        self.base_url,
+                        e
+                    )
+                } else {
+                    anyhow::anyhow!(
+                        "Ollama communication error at {} ({}). Error: {}",
+                        self.base_url,
+                        self.model,
+                        e
+                    )
+                }
             })?;
 
         let status = response.status();
         if !status.is_success() {
             let error_text = response.text().await.unwrap_or_default();
+            let lower_err = error_text.to_lowercase();
+            if status.as_u16() == 404 || lower_err.contains("not found") {
+                bail!(
+                    "Model '{}' was not found in Ollama (HTTP {}). Install it with 'ollama pull {}'. Details: {}",
+                    self.model,
+                    status,
+                    self.model,
+                    error_text.trim()
+                );
+            }
             bail!(
-                "Ollama error (HTTP {}): {}. Make sure model '{}' is installed with 'ollama pull {}'.",
+                "Ollama server error (HTTP {}) for model '{}': {}",
                 status,
-                error_text,
                 self.model,
-                self.model
+                error_text.trim()
             );
         }
 
@@ -180,21 +204,44 @@ impl OllamaClient {
             .send()
             .await
             .map_err(|e| {
-                anyhow::anyhow!(
-                    "Cannot reach Ollama embeddings endpoint at {}. Error: {}",
-                    self.base_url,
-                    e
-                )
+                if e.is_timeout() {
+                    anyhow::anyhow!(
+                        "Ollama embeddings request timed out at {} for '{}'.",
+                        self.base_url,
+                        embed_model
+                    )
+                } else if e.is_connect() {
+                    anyhow::anyhow!(
+                        "Cannot connect to Ollama embeddings endpoint at {} (Ollama may not be running). Error: {}",
+                        self.base_url,
+                        e
+                    )
+                } else {
+                    anyhow::anyhow!(
+                        "Ollama embeddings error at {}. Error: {}",
+                        self.base_url,
+                        e
+                    )
+                }
             })?;
 
         let status = response.status();
         if !status.is_success() {
             let error_text = response.text().await.unwrap_or_default();
+            let lower_err = error_text.to_lowercase();
+            if status.as_u16() == 404 || lower_err.contains("not found") {
+                bail!(
+                    "Embedding model '{}' was not found in Ollama (HTTP {}). Install it with 'ollama pull {}'.",
+                    embed_model,
+                    status,
+                    embed_model
+                );
+            }
             bail!(
-                "Ollama embed error (HTTP {}): {}. Try 'ollama pull {}'.",
+                "Ollama embed error (HTTP {}) for '{}': {}",
                 status,
-                error_text,
-                embed_model
+                embed_model,
+                error_text.trim()
             );
         }
 

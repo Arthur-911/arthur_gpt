@@ -211,3 +211,49 @@ impl Tool for RememberFactTool {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llm::OllamaClient;
+    use crate::memory::Memory;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn test_knowledge_tools_remember_index_and_search() {
+        let dir = tempdir().expect("tempdir");
+        let notes_dir = dir.path().join("docs");
+        std::fs::create_dir(&notes_dir).expect("mkdir");
+        std::fs::write(notes_dir.join("guide.txt"), "Backup port is 9443 for local sync.")
+            .expect("write");
+
+        let sandbox = Arc::new(Sandbox::new(&[notes_dir.clone()]).expect("sandbox"));
+        let memory = Memory::new(&dir.path().join("ktools.db")).expect("memory");
+        let llm = OllamaClient::new("http://127.0.0.1:19999", "qwen2.5:3b");
+        let rag = Arc::new(RagEngine::new(memory, llm, "nomic-embed-text"));
+
+        let remember_tool = RememberFactTool::new(Arc::clone(&rag));
+        let rem_res = remember_tool
+            .run(serde_json::json!({
+                "topic": "printer_ip",
+                "content": "Office printer is at 192.168.1.42"
+            }))
+            .await
+            .expect("remember_fact");
+        assert!(rem_res.contains("printer_ip"));
+
+        let index_tool = IndexNotesTool::new(sandbox, Arc::clone(&rag));
+        let idx_res = index_tool
+            .run(serde_json::json!({ "path": notes_dir.to_string_lossy() }))
+            .await
+            .expect("index_notes");
+        assert!(idx_res.contains("Newly indexed/updated: 1 files"));
+
+        let search_tool = SearchNotesTool::new(rag);
+        let search_res = search_tool
+            .run(serde_json::json!({ "query": "Office printer", "limit": 3 }))
+            .await
+            .expect("search_notes");
+        assert!(search_res.contains("192.168.1.42"));
+    }
+}

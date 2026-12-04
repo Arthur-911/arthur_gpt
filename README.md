@@ -3,6 +3,7 @@
 > **A 100% offline, privacy-first PC assistant built in Rust.**  
 > Powered by local LLMs via Ollama, on-device Whisper speech-to-text, and strict native sandboxing. No cloud APIs, no subscriptions, no tracking, and no blind shell execution.
 
+[![CI](https://github.com/Arthur-911/arthur_gpt/actions/workflows/ci.yml/badge.svg)](https://github.com/Arthur-911/arthur_gpt/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rust-2021_edition-orange.svg)](https://www.rust-lang.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Offline](https://img.shields.io/badge/offline-100%25-green.svg)](#overview)
@@ -120,6 +121,13 @@ The workspace is organized into three crates:
 
 ## Quickstart
 
+### Download Prebuilt Release (Windows x64)
+1. Download `arthur_gpt-windows-x86_64.zip` from the [GitHub Releases](https://github.com/Arthur-911/arthur_gpt/releases) page and extract it.
+2. Ensure [Ollama](https://ollama.com) is installed and pull the models (`ollama pull qwen2.5:3b` and `ollama pull nomic-embed-text`).
+3. Edit `config.toml` to set your `allowed_roots` and voice model paths, then run `run_arthur.bat` or `run_arthur_tray.bat`.
+
+### Build from Source
+
 ### 1. Install Prerequisites
 Ensure Rust and Ollama are installed:
 ```bash
@@ -224,6 +232,18 @@ On Windows, you can launch the terminal assistant using `run_arthur.bat` or the 
 - [x] **Phase 5: Background Daemon and System Tray** - System tray service (`tray-icon`) with `Ctrl+Shift+Space` global hotkey (`global-hotkey`), wake-word standby toggle, and native OS confirmation dialogs (`rfd`).
 - [x] **Phase 6: Local Vector Memory and RAG** - Incremental file indexing, SQLite vector storage, Ollama embeddings (`nomic-embed-text`), and hybrid cosine/lexical retrieval (`index_notes`, `search_notes`, `remember_fact`).
 - [x] **Phase 7: Proactive Watchers** - Background tray monitors for low battery, low disk space, and new completed downloads with cooldown/hysteresis deduplication.
+
+---
+
+## Testing & Verification
+
+Automated unit and security tests cover path traversal, symlink/junction escapes, unauthorized directory access, Recycle Bin deletion/recovery, permission confirmation enforcement, malformed Ollama responses, Ollama crash/missing-model error handling, and RAG retrieval accuracy:
+
+```bash
+cargo test --workspace -- --test-threads=1
+```
+
+See [test_proof.log](test_proof.log) for the latest local test run log, or the [GitHub Actions CI](https://github.com/Arthur-911/arthur_gpt/actions/workflows/ci.yml) tab for automated builds and tests on every push.
 
 ---
 

@@ -83,6 +83,7 @@ impl Brain {
         user_input: &str,
         confirmer: &dyn Confirmer,
     ) -> Result<String> {
+        let rollback_len = self.messages.len();
         let user_msg = ChatMessage::user(user_input);
         self.messages.push(user_msg.clone());
         let _ = self.memory.log_message(&self.session_id, "user", user_input);
@@ -101,11 +102,19 @@ impl Brain {
                     tool_calls: None,
                     name: None,
                 });
+                self.trim_history();
                 return Ok(limit_msg.to_string());
             }
 
             let schemas = self.tools.schemas();
-            let response_msg = self.llm.chat(&self.messages, schemas).await?;
+            let response_msg = match self.llm.chat(&self.messages, schemas).await {
+                Ok(msg) => msg,
+                Err(e) => {
+                    // Roll back incomplete turn so a crashed/missing-model Ollama call doesn't corrupt history
+                    self.messages.truncate(rollback_len);
+                    return Err(e);
+                }
+            };
 
             if let Some(ref tool_calls) = response_msg.tool_calls {
                 if tool_calls.is_empty() {
@@ -130,7 +139,13 @@ impl Brain {
                             let mut allowed = true;
                             if tool.permission() == PermissionLevel::Confirm {
                                 let details = format!("Tool: {}\nArguments: {}", tool_name, args_str);
-                                allowed = confirmer.confirm(tool_name, &details).await?;
+                                allowed = match confirmer.confirm(tool_name, &details).await {
+                                    Ok(decision) => decision,
+                                    Err(e) => {
+                                        warn!("Confirmation prompt failed for '{}': {}", tool_name, e);
+                                        false
+                                    }
+                                };
                             }
 
                             if !allowed {
@@ -206,6 +221,15 @@ mod tests {
     impl Confirmer for DenyConfirmer {
         async fn confirm(&self, _action: &str, _details: &str) -> Result<bool> {
             Ok(false)
+        }
+    }
+
+    struct ErrorConfirmer;
+
+    #[async_trait]
+    impl Confirmer for ErrorConfirmer {
+        async fn confirm(&self, _action: &str, _details: &str) -> Result<bool> {
+            anyhow::bail!("dialog failed")
         }
     }
 
@@ -334,5 +358,113 @@ mod tests {
             brain3.process_user_input("hello", &DenyConfirmer).await.is_err(),
             "HTTP 500 response must return Err"
         );
+    }
+
+    #[tokio::test]
+    async fn test_brain_enforces_confirmation_and_blocks_permission_bypass() {
+        let dir = tempdir().expect("tempdir");
+        let target_file = dir.path().join("protected.txt");
+        std::fs::write(&target_file, "must not be deleted").expect("write");
+
+        let tool_call_resp = serde_json::json!({
+            "message": {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "function": {
+                        "name": "delete_file",
+                        "arguments": { "path": target_file.to_string_lossy() }
+                    }
+                }]
+            }
+        })
+        .to_string();
+        let final_resp = serde_json::json!({
+            "message": { "role": "assistant", "content": "Cancelled as requested." }
+        })
+        .to_string();
+
+        // DenyConfirmer blocks execution
+        let url = spawn_mock_ollama(vec![(200, tool_call_resp.clone()), (200, final_resp.clone())]).await;
+        let mut brain = make_test_brain(&url, dir.path().to_path_buf(), dir.path().join("p1.db"));
+        let reply = brain
+            .process_user_input("delete protected.txt", &DenyConfirmer)
+            .await
+            .expect("should handle denial");
+        assert_eq!(reply, "Cancelled as requested.");
+        assert!(target_file.exists(), "Denied delete_file must not delete file");
+
+        // ErrorConfirmer also safely blocks execution without bypassing
+        let url2 = spawn_mock_ollama(vec![(200, tool_call_resp), (200, final_resp)]).await;
+        let mut brain2 = make_test_brain(&url2, dir.path().to_path_buf(), dir.path().join("p2.db"));
+        let reply2 = brain2
+            .process_user_input("delete protected.txt", &ErrorConfirmer)
+            .await
+            .expect("should fail closed on confirmer error");
+        assert_eq!(reply2, "Cancelled as requested.");
+        assert!(target_file.exists(), "Confirmer error must fail closed and preserve file");
+    }
+
+    #[tokio::test]
+    async fn test_brain_handles_ollama_crash_missing_model_and_rollback() {
+        let dir = tempdir().expect("tempdir");
+
+        // 1. Crashed / unreachable Ollama port -> clear error + history rollback
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let dead_port = listener.local_addr().expect("addr").port();
+        drop(listener);
+
+        let mut brain_dead = make_test_brain(
+            &format!("http://127.0.0.1:{}", dead_port),
+            dir.path().to_path_buf(),
+            dir.path().join("dead.db"),
+        );
+        let err = brain_dead
+            .process_user_input("hi", &DenyConfirmer)
+            .await
+            .expect_err("unreachable Ollama must error");
+        assert!(err.to_string().contains("Cannot connect to Ollama"));
+        assert_eq!(brain_dead.messages.len(), 1, "Failed turn must roll back user message");
+
+        // 2. Missing model (HTTP 404) -> actionable pull message + rollback
+        let url_404 = spawn_mock_ollama(vec![(
+            404,
+            r#"{"error":"model 'qwen2.5:3b' not found"}"#.to_string(),
+        )])
+        .await;
+        let mut brain_404 = make_test_brain(&url_404, dir.path().to_path_buf(), dir.path().join("m404.db"));
+        let err_404 = brain_404
+            .process_user_input("hi", &DenyConfirmer)
+            .await
+            .expect_err("404 missing model must error");
+        assert!(err_404.to_string().contains("ollama pull"));
+        assert_eq!(brain_404.messages.len(), 1, "404 turn must roll back user message");
+
+        // 3. Failed tool execution (reading non-existent file) recovers gracefully
+        let read_missing = serde_json::json!({
+            "message": {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "function": {
+                        "name": "read_text_file",
+                        "arguments": { "path": dir.path().join("missing.txt").to_string_lossy() }
+                    }
+                }]
+            }
+        })
+        .to_string();
+        let after_err = serde_json::json!({
+            "message": { "role": "assistant", "content": "That file does not exist." }
+        })
+        .to_string();
+        let url_tool_err = spawn_mock_ollama(vec![(200, read_missing), (200, after_err)]).await;
+        let mut brain_tool_err =
+            make_test_brain(&url_tool_err, dir.path().to_path_buf(), dir.path().join("terr.db"));
+        let reply = brain_tool_err
+            .process_user_input("read missing.txt", &DenyConfirmer)
+            .await
+            .expect("brain must recover from failed tool execution");
+        assert_eq!(reply, "That file does not exist.");
     }
 }

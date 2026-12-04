@@ -1,0 +1,68 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Configure CMake and LLVM for whisper-rs
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files\LLVM\bin\libclang.dll")) {
+            choco install llvm -y --no-progress
+          }
+          "CMAKE=cmake" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run test suite before packaging
+        run: cargo test --workspace -- --test-threads=1
+
+      - name: Build release binaries
+        run: cargo build --release --workspace
+
+      - name: Package Windows release archive
+        shell: pwsh
+        run: |
+          $stage = "release_pkg"
+          New-Item -ItemType Directory -Force -Path "$stage\target\release" | Out-Null
+          Copy-Item "target\release\cli.exe" "$stage\target\release\cli.exe"
+          Copy-Item "target\release\tray.exe" "$stage\target\release\tray.exe"
+          Copy-Item "config.toml", "README.md", "LICENSE", "run_arthur.bat", "run_arthur_tray.bat" "$stage\"
+          Compress-Archive -Path "$stage\*" -DestinationPath "arthur_gpt-windows-x86_64.zip" -Force
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: arthur_gpt-windows-x86_64
+          path: arthur_gpt-windows-x86_64.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: arthur_gpt-windows-x86_64.zip
+          generate_release_notes: true

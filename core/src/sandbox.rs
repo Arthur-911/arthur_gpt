@@ -172,4 +172,42 @@ mod tests {
         let result = sandbox.check_path(&file2);
         assert!(result.is_err(), "Accessing outside allowed root must fail");
     }
+
+    #[test]
+    fn test_sandbox_symlink_or_junction_escape_rejection() {
+        let allowed = tempdir().expect("allowed");
+        let outside = tempdir().expect("outside");
+        let outside_secret = outside.path().join("secret.txt");
+        std::fs::write(&outside_secret, "sensitive").expect("write outside");
+
+        let link_path = allowed.path().join("escape_link");
+
+        #[cfg(windows)]
+        let created = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &link_path.to_string_lossy(),
+                &outside.path().to_string_lossy(),
+            ])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+
+        #[cfg(unix)]
+        let created = std::os::unix::fs::symlink(outside.path(), &link_path).is_ok();
+
+        if created {
+            let sandbox = Sandbox::new(&[allowed.path().to_path_buf()]).expect("sandbox");
+            assert!(
+                sandbox.check_path(&link_path).is_err(),
+                "Direct symlink/junction must be rejected"
+            );
+            assert!(
+                sandbox.check_path(&link_path.join("secret.txt")).is_err(),
+                "Traversing through symlink/junction to outside root must be rejected"
+            );
+        }
+    }
 }
