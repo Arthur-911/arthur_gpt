@@ -191,6 +191,73 @@ impl Brain {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::actions::DeleteFileTool;
+    use crate::tools::files::ReadTextFileTool;
+    use crate::sandbox::Sandbox;
+    use async_trait::async_trait;
+    use std::sync::{Arc, Mutex};
+    use tempfile::tempdir;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    struct DenyConfirmer;
+
+    #[async_trait]
+    impl Confirmer for DenyConfirmer {
+        async fn confirm(&self, _action: &str, _details: &str) -> Result<bool> {
+            Ok(false)
+        }
+    }
+
+    /// Spins up a one-shot/queued mock HTTP server returning predetermined `(status, body)` responses.
+    async fn spawn_mock_ollama(responses: Vec<(u16, String)>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let queue = Arc::new(Mutex::new(std::collections::VecDeque::from(responses)));
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let next = queue.lock().unwrap().pop_front();
+                let Some((status, body)) = next else {
+                    break;
+                };
+
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+
+                let reason = if status == 200 { "OK" } else { "Internal Server Error" };
+                let http_resp = format!(
+                    "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    status,
+                    reason,
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(http_resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        format!("http://{}", addr)
+    }
+
+    fn make_test_brain(base_url: &str, allowed_root: PathBuf, db_path: PathBuf) -> Brain {
+        let mut cfg = Config::default();
+        cfg.ollama_url = base_url.to_string();
+        cfg.allowed_roots = vec![allowed_root.clone()];
+        cfg.db_path = db_path;
+
+        let sandbox = Arc::new(Sandbox::new(&cfg.allowed_roots).expect("sandbox"));
+        let memory = Memory::new(&cfg.db_path).expect("memory");
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(ReadTextFileTool::new(Arc::clone(&sandbox))));
+        registry.register(Arc::new(DeleteFileTool::new(Arc::clone(&sandbox))));
+
+        Brain::new(cfg, registry, memory)
+    }
 
     #[test]
     fn test_truncate_utf8_respects_char_boundaries() {
@@ -198,5 +265,74 @@ mod tests {
         assert_eq!(truncate_utf8(s, 7), "Hello ");
         assert_eq!(truncate_utf8(s, 10), "Hello 🚀");
         assert_eq!(truncate_utf8(s, 100), s);
+    }
+
+    #[tokio::test]
+    async fn test_brain_handles_invalid_llm_tool_calls() {
+        let dir = tempdir().expect("tempdir");
+        let db_path = dir.path().join("test.db");
+
+        // Turn 1: unknown tool name; Turn 2: valid tool with invalid args; Turn 3: final answer
+        let resp1 = serde_json::json!({
+            "message": {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{ "function": { "name": "unknown_hack_tool", "arguments": {} } }]
+            }
+        })
+        .to_string();
+        let resp2 = serde_json::json!({
+            "message": {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{ "function": { "name": "read_text_file", "arguments": { "unexpected": 123 } } }]
+            }
+        })
+        .to_string();
+        let resp3 = serde_json::json!({
+            "message": {
+                "role": "assistant",
+                "content": "Handled invalid tool calls safely."
+            }
+        })
+        .to_string();
+
+        let url = spawn_mock_ollama(vec![(200, resp1), (200, resp2), (200, resp3)]).await;
+        let mut brain = make_test_brain(&url, dir.path().to_path_buf(), db_path);
+
+        let reply = brain
+            .process_user_input("test invalid tools", &DenyConfirmer)
+            .await
+            .expect("brain should recover from invalid tool calls");
+        assert_eq!(reply, "Handled invalid tool calls safely.");
+    }
+
+    #[tokio::test]
+    async fn test_brain_rejects_malformed_model_responses() {
+        let dir = tempdir().expect("tempdir");
+
+        // Case 1: Invalid JSON syntax
+        let url1 = spawn_mock_ollama(vec![(200, "{not valid json".to_string())]).await;
+        let mut brain1 = make_test_brain(&url1, dir.path().to_path_buf(), dir.path().join("b1.db"));
+        assert!(
+            brain1.process_user_input("hello", &DenyConfirmer).await.is_err(),
+            "Malformed JSON response must return Err"
+        );
+
+        // Case 2: Valid JSON missing required `message` field
+        let url2 = spawn_mock_ollama(vec![(200, r#"{"done": true}"#.to_string())]).await;
+        let mut brain2 = make_test_brain(&url2, dir.path().to_path_buf(), dir.path().join("b2.db"));
+        assert!(
+            brain2.process_user_input("hello", &DenyConfirmer).await.is_err(),
+            "JSON missing message field must return Err"
+        );
+
+        // Case 3: HTTP 500 error from Ollama
+        let url3 = spawn_mock_ollama(vec![(500, "model crashed".to_string())]).await;
+        let mut brain3 = make_test_brain(&url3, dir.path().to_path_buf(), dir.path().join("b3.db"));
+        assert!(
+            brain3.process_user_input("hello", &DenyConfirmer).await.is_err(),
+            "HTTP 500 response must return Err"
+        );
     }
 }

@@ -510,4 +510,107 @@ mod tests {
         assert!(hits[0].content.contains("ArthurLocal2026"));
         assert!(!hits[0].used_semantic);
     }
+
+    #[tokio::test]
+    async fn test_rag_semantic_ranking_accuracy_and_top_k() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        // Mock Ollama /api/embed returning deterministic 3D vectors based on input text
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 8192];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&buf[..n]);
+
+                // Extract JSON body after \r\n\r\n
+                let body_str = req_str.split("\r\n\r\n").nth(1).unwrap_or("{}");
+                let parsed: serde_json::Value =
+                    serde_json::from_str(body_str).unwrap_or_default();
+                let inputs = parsed["input"].as_array().cloned().unwrap_or_default();
+
+                let embeddings: Vec<Vec<f32>> = inputs
+                    .iter()
+                    .map(|val| {
+                        let text = val.as_str().unwrap_or("").to_lowercase();
+                        if text.contains("firewall") || text.contains("port 8443") {
+                            vec![0.0, 0.0, 1.0]
+                        } else if text.contains("pasta") || text.contains("recipe") {
+                            vec![0.0, 1.0, 0.0]
+                        } else {
+                            vec![1.0, 0.0, 0.0]
+                        }
+                    })
+                    .collect();
+
+                let resp_body = serde_json::json!({ "embeddings": embeddings }).to_string();
+                let http_resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = socket.write_all(http_resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let dir = tempdir().expect("tempdir");
+        let memory = Memory::new(&dir.path().join("semantic_rag.db")).expect("memory");
+        let llm = OllamaClient::new(&format!("http://{}", addr), "qwen2.5:3b");
+        let rag = RagEngine::new(memory, llm, "nomic-embed-text");
+
+        assert!(rag.remember_fact("rust_note", "Ownership prevents data races").await.expect("mem1"));
+        assert!(rag.remember_fact("cooking_note", "Boil pasta for 9 minutes").await.expect("mem2"));
+        assert!(rag.remember_fact("firewall_note", "Allow HTTPS on port 8443").await.expect("mem3"));
+
+        let hits = rag.search("firewall configuration", 2).await.expect("search");
+        assert_eq!(hits.len(), 2, "search must respect top_k limit");
+        assert!(hits[0].used_semantic, "must use semantic ranking when embedder is online");
+        assert!(
+            hits[0].content.contains("port 8443"),
+            "most relevant semantic match must rank first, got: {}",
+            hits[0].content
+        );
+        assert!(hits[0].score > hits[1].score, "top hit must outscore lower hits");
+    }
+
+    #[tokio::test]
+    async fn test_rag_incremental_indexing_and_retrieval() {
+        let dir = tempdir().expect("tempdir");
+        let notes_dir = dir.path().join("notes");
+        std::fs::create_dir(&notes_dir).expect("mkdir");
+        std::fs::write(
+            notes_dir.join("architecture.md"),
+            "Arthur GPT uses SQLite and Rust sandboxing for local safety.",
+        )
+        .expect("write md");
+        std::fs::write(
+            notes_dir.join("shopping.txt"),
+            "Buy coffee beans and oat milk.",
+        )
+        .expect("write txt");
+
+        let sandbox = Sandbox::new(&[notes_dir.clone()]).expect("sandbox");
+        let memory = Memory::new(&dir.path().join("idx_rag.db")).expect("memory");
+        let llm = OllamaClient::new("http://127.0.0.1:19999", "qwen2.5:3b");
+        let rag = RagEngine::new(memory, llm, "nomic-embed-text");
+
+        let first = rag.index_directory(&sandbox, &notes_dir).await.expect("first index");
+        assert_eq!(first.files_scanned, 2);
+        assert_eq!(first.files_indexed, 2);
+
+        let second = rag.index_directory(&sandbox, &notes_dir).await.expect("second index");
+        assert_eq!(second.files_skipped_unchanged, 2);
+        assert_eq!(second.files_indexed, 0);
+
+        let hits = rag.search("SQLite sandboxing", 3).await.expect("search");
+        assert!(!hits.is_empty());
+        assert!(hits[0].file_path.ends_with("architecture.md"));
+    }
 }

@@ -411,4 +411,26 @@ mod tests {
         assert_eq!(sizes[1].0, "alpha");
         assert_eq!(sizes[1].1, 1000);
     }
+
+    #[tokio::test]
+    async fn test_file_tools_reject_unauthorized_directory() {
+        let allowed = tempdir().expect("allowed");
+        let unauthorized = tempdir().expect("unauthorized");
+        let secret_file = unauthorized.path().join("private.txt");
+        fs::write(&secret_file, "confidential").expect("write secret");
+
+        let sandbox = Arc::new(Sandbox::new(&[allowed.path().to_path_buf()]).expect("sandbox"));
+
+        let list_tool = ListDirTool::new(Arc::clone(&sandbox));
+        let list_res = list_tool
+            .run(serde_json::json!({ "path": unauthorized.path().to_string_lossy() }))
+            .await;
+        assert!(list_res.is_err(), "list_dir must reject unauthorized directory");
+
+        let read_tool = ReadTextFileTool::new(Arc::clone(&sandbox));
+        let read_res = read_tool
+            .run(serde_json::json!({ "path": secret_file.to_string_lossy() }))
+            .await;
+        assert!(read_res.is_err(), "read_text_file must reject unauthorized file");
+    }
 }

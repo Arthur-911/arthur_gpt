@@ -88,22 +88,23 @@ impl OllamaClient {
     pub fn new(base_url: &str, model: &str) -> Self {
         let trimmed = base_url.trim_end_matches('/');
         let lower = trimmed.to_lowercase();
-        if lower.starts_with("http://")
-            && !lower.starts_with("http://127.0.0.1")
-            && !lower.starts_with("http://localhost")
-            && !lower.starts_with("http://[::1]")
-        {
+        let is_loopback = lower.starts_with("http://127.0.0.1")
+            || lower.starts_with("http://localhost")
+            || lower.starts_with("http://[::1]");
+        if lower.starts_with("http://") && !is_loopback {
             tracing::warn!(
                 "Ollama URL '{}' uses unencrypted HTTP to a non-loopback host; prompts and file excerpts will be sent in plaintext.",
                 trimmed
             );
         }
 
+        let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(120));
+        if is_loopback {
+            builder = builder.no_proxy();
+        }
+
         Self {
-            client: reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(120))
-                .build()
-                .unwrap_or_default(),
+            client: builder.build().unwrap_or_default(),
             base_url: trimmed.to_string(),
             model: model.to_string(),
         }

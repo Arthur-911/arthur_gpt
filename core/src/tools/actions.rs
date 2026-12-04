@@ -309,4 +309,107 @@ mod tests {
         assert!(res.is_err(), "move_file must refuse to overwrite existing file");
         assert_eq!(fs::read_to_string(&dst).expect("read dst"), "existing");
     }
+
+    #[tokio::test]
+    async fn test_delete_file_moves_to_recycle_bin_and_recovers() {
+        let dir = tempdir().expect("tempdir");
+        let file_path = dir.path().join("recoverable_test_file.txt");
+        fs::write(&file_path, "important data").expect("write file");
+
+        let sandbox = Arc::new(Sandbox::new(&[dir.path().to_path_buf()]).expect("sandbox"));
+        let tool = DeleteFileTool::new(Arc::clone(&sandbox));
+
+        let res = tool
+            .run(serde_json::json!({ "path": file_path.to_string_lossy() }))
+            .await
+            .expect("delete_file should succeed");
+
+        assert!(res.contains("Recycle Bin"));
+        assert!(!file_path.exists(), "Deleted file must no longer exist at original path");
+
+        // Recover the trashed item from the Recycle Bin when OS shell enumeration is available
+        let parent_name = dir
+            .path()
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
+        if let Ok(items) = trash::os_limited::list() {
+            let matching: Vec<_> = items
+                .into_iter()
+                .filter(|item| {
+                    item.name
+                        .to_string_lossy()
+                        .to_lowercase()
+                        .starts_with("recoverable_test_file")
+                        && item
+                            .original_parent
+                            .to_string_lossy()
+                            .to_lowercase()
+                            .contains(&parent_name)
+                })
+                .collect();
+            if !matching.is_empty() {
+                trash::os_limited::restore_all(matching).expect("restore from recycle bin");
+                assert!(file_path.exists(), "Recovered file must exist at original path");
+                assert_eq!(
+                    fs::read_to_string(&file_path).expect("read recovered"),
+                    "important data"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_move_file_backup_and_recovery() {
+        let dir = tempdir().expect("tempdir");
+        let original = dir.path().join("important.txt");
+        let backup_dir = dir.path().join("backup");
+        fs::create_dir(&backup_dir).expect("mkdir");
+        fs::write(&original, "critical state").expect("write original");
+
+        let sandbox = Arc::new(Sandbox::new(&[dir.path().to_path_buf()]).expect("sandbox"));
+        let move_tool = MoveFileTool::new(sandbox);
+
+        // Move to backup directory
+        move_tool
+            .run(serde_json::json!({
+                "source": original.to_string_lossy(),
+                "destination": backup_dir.to_string_lossy()
+            }))
+            .await
+            .expect("move to backup");
+        let backed_up = backup_dir.join("important.txt");
+        assert!(!original.exists());
+        assert!(backed_up.exists());
+
+        // Recover back to original path
+        move_tool
+            .run(serde_json::json!({
+                "source": backed_up.to_string_lossy(),
+                "destination": original.to_string_lossy()
+            }))
+            .await
+            .expect("recover from backup");
+        assert!(original.exists());
+        assert_eq!(fs::read_to_string(&original).expect("read"), "critical state");
+    }
+
+    #[tokio::test]
+    async fn test_delete_file_rejects_unauthorized_directory() {
+        let allowed_dir = tempdir().expect("allowed");
+        let outside_dir = tempdir().expect("outside");
+        let outside_file = outside_dir.path().join("secret.txt");
+        fs::write(&outside_file, "do not delete").expect("write outside");
+
+        let sandbox = Arc::new(Sandbox::new(&[allowed_dir.path().to_path_buf()]).expect("sandbox"));
+        let tool = DeleteFileTool::new(sandbox);
+
+        let res = tool
+            .run(serde_json::json!({ "path": outside_file.to_string_lossy() }))
+            .await;
+
+        assert!(res.is_err(), "delete_file must reject unauthorized directory");
+        assert!(outside_file.exists(), "Unauthorized file must remain untouched");
+    }
 }

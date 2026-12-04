@@ -127,6 +127,22 @@ mod tests {
         let traversal_path = sub_dir.join("..").join("secret.txt");
         let result = sandbox.check_destination_path(&traversal_path);
         assert!(result.is_err(), "Traversal .. must be rejected");
+
+        // Also test check_path when the target outside sub_dir actually exists
+        let parent_secret = dir.path().join("secret.txt");
+        std::fs::write(&parent_secret, "top-secret").expect("write secret");
+        let escaped_existing = sub_dir.join("..").join("secret.txt");
+        assert!(
+            sandbox.check_path(&escaped_existing).is_err(),
+            "check_path must reject .. traversal to existing parent file"
+        );
+
+        // Multi-level traversal in destination path
+        let deep_traversal = sub_dir.join("a").join("..").join("..").join("secret.txt");
+        assert!(
+            sandbox.check_destination_path(&deep_traversal).is_err(),
+            "Multi-level .. traversal must be rejected"
+        );
     }
 
     #[test]
