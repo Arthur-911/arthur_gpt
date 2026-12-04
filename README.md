@@ -182,7 +182,10 @@ watcher_disk_min_gb = 10
 
 ### 4. Run Arthur GPT
 ```bash
-# Standard mode (type commands; /talk, /voice, /listen, /speak available anytime)
+# Desktop GUI (Chat history, Voice PTT + TTS, live tool status, audit log, settings)
+cargo run -p gui
+
+# Interactive CLI (type commands; /talk, /voice, /listen, /speak available anytime)
 cargo run -p cli
 
 # Enable spoken responses while typing
@@ -198,6 +201,20 @@ cargo run -p cli -- --listen
 cargo run -p tray
 ```
 On Windows, you can launch the terminal assistant using `run_arthur.bat` or the background tray daemon using `run_arthur_tray.bat`.
+
+---
+
+## Demo Video & Screenshots
+
+> **Ready for Media Capture:** Use the [45-Second Demo Script](docs/demo_script.md) (OBS or Windows Game Bar `Win+Alt+R`) and save screenshots under [docs/screenshots/](docs/screenshots/README.md), then embed them below.
+
+| View | Expected Asset | Description |
+| :--- | :--- | :--- |
+| **Desktop GUI — Chat & Voice** | `docs/screenshots/gui_chat.png` | Persistent chat history, Voice PTT / TTS controls, and live tool status sidebar |
+| **Confirmation Safety Modal** | `docs/screenshots/gui_confirmation.png` | In-app Approve/Deny dialog before `open_app`, `move_file`, or `delete_file` runs |
+| **Tools & Audit Trail** | `docs/screenshots/gui_tools_audit.png` | Loaded built-in + plugin tools and SQLite `audit_log` decisions |
+| **Settings Panel** | `docs/screenshots/gui_settings.png` | Visual editor for `config.toml` (`model`, `allowed_roots`, `plugins_dir`, voice paths) |
+| **Walkthrough Demo Video** | *(Embed `.mp4` / `.gif` via GitHub)* | 45s end-to-end voice query, tool execution, RAG citation, and confirmation flow |
 
 ---
 
@@ -220,6 +237,65 @@ On Windows, you can launch the terminal assistant using `run_arthur.bat` or the 
   * *"Open notepad"*
   * *"Move report.pdf to the archive folder"*
   * *"Delete test_file.tmp from my workspace"* (safely moved to Recycle Bin)
+
+---
+
+## Feature Status
+
+| Subsystem | Status | Crate / Module | Automated Tests |
+| :--- | :--- | :--- | :--- |
+| **Core Tool Engine & Ollama Client** | Implemented & Verified | [brain.rs](core/src/brain.rs), [llm.rs](core/src/llm.rs) | 5 tests (`brain::tests`) |
+| **Desktop GUI (`eframe` / `egui`)** | Implemented & Verified | [gui/src/main.rs](gui/src/main.rs) | 1 test (`gui::tests`) |
+| **Interactive CLI & Push-to-Talk** | Implemented & Verified | [cli/src/main.rs](cli/src/main.rs) | Compiles & links in CI |
+| **Background System Tray & Hotkey** | Implemented & Verified | [tray/src/main.rs](tray/src/main.rs) | 1 test (`tray::tests`) |
+| **Offline STT, Neural VAD & Wake-Word** | Implemented & Verified | [voice.rs](core/src/voice.rs), [vad.rs](core/src/vad.rs) | 7 tests (`voice` + `vad`) |
+| **Offline Piper TTS Playback** | Implemented & Verified | [tts.rs](core/src/tts.rs) | 3 tests (`tts::tests`) |
+| **Structured RAG, Metadata Filter & Citations** | Implemented & Verified | [rag.rs](core/src/rag.rs), [knowledge.rs](core/src/tools/knowledge.rs) | 7 tests (`rag` + `knowledge`) |
+| **Agent Evaluation Harness** | Implemented & Verified | [eval.rs](core/src/eval.rs) | 1 test (`eval::tests`) |
+| **External Plugin Architecture (`plugin.json`)** | Implemented & Verified | [plugins.rs](core/src/plugins.rs) | 2 tests (`plugins::tests`) |
+| **Path Sandbox, Actions & Audit Trail** | Implemented & Verified | [sandbox.rs](core/src/sandbox.rs), [actions.rs](core/src/tools/actions.rs), [memory.rs](core/src/memory.rs) | 10 tests (`sandbox` + `actions`) |
+| **System Telemetry & Proactive Watchers** | Implemented & Verified | [system.rs](core/src/tools/system.rs), [watchers.rs](core/src/watchers.rs), [files.rs](core/src/tools/files.rs) | 7 tests (`system` + `watchers` + `files`) |
+| **GitHub Actions CI & Release Packaging** | Configured | [.github/workflows/ci.yml](.github/workflows/ci.yml), [.github/workflows/release.yml](.github/workflows/release.yml) | Runs on push / tag |
+
+---
+
+## Supported Model Comparisons
+
+Arthur GPT works with any Ollama model supporting function/tool calling, plus a dedicated local embedding model for RAG:
+
+| Model | Role | Approx. Size | Min RAM / VRAM | Tool-Calling Reliability | Speed | Best For |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **`qwen2.5:3b`** *(default)* | Chat & Tools | ~1.9 GB | 8 GB RAM (CPU) or 4 GB VRAM | Good for single-step tools | Fast | Everyday offline assistant on laptops/mid-range PCs |
+| **`qwen2.5:7b`** | Chat & Tools | ~4.7 GB | 16 GB RAM or 6–8 GB VRAM | High (strong multi-step & citations) | Medium | Complex queries, stricter grounding, fewer misformatted tool calls |
+| **`llama3.2:3b`** | Chat & Tools | ~2.0 GB | 8 GB RAM or 4 GB VRAM | Moderate | Fast | Lightweight general chat + basic tool calls |
+| **`llama3.1:8b`** | Chat & Tools | ~4.9 GB | 16 GB RAM or 8 GB VRAM | High | Medium | Detailed reasoning and multi-tool workflows |
+| **`nomic-embed-text`** *(default)* | RAG Embeddings | ~274 MB | Minimal (runs alongside chat model) | N/A (vector embeddings) | Very Fast | Semantic search across indexed Markdown, text, and code files |
+
+> To switch models, update `model` or `embed_model` in `config.toml` (or in the GUI **Settings** tab) after running `ollama pull <model>`.
+
+---
+
+## Installation Troubleshooting
+
+| Symptom / Error | Likely Cause | Fix |
+| :--- | :--- | :--- |
+| `error: linker 'link.exe' not found` | Compiling outside a Visual Studio C++ environment | Run inside **x64 Native Tools Command Prompt for VS 2022** or initialize `"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"` before `cargo build` / `cargo test`. |
+| `whisper-rs-sys`: `Unable to find libclang` or `cmake` | Portable CMake/LLVM paths in `.cargo/config.toml` don't match your machine | Install CMake + LLVM (`libclang.dll`) and update `CMAKE` and `LIBCLANG_PATH` in [.cargo/config.toml](.cargo/config.toml) or set them as environment variables. |
+| `Model '...' was not found in Ollama (HTTP 404)` or `corrupt manifests detected` | Model not pulled, or `OLLAMA_MODELS` points to a different directory than expected | Set `$env:OLLAMA_MODELS` to your models folder (e.g. `C:\arthur_antigravity_shi\ai\models`), start `ollama serve`, and run `ollama pull qwen2.5:3b` and `ollama pull nomic-embed-text`. |
+| `HTTP 400: Direct IP access is not allowed` | System `HTTP_PROXY` intercepting `127.0.0.1` | Loopback URLs bypass proxies automatically in `OllamaClient::new`; for custom setups, unset `HTTP_PROXY` or add `127.0.0.1,localhost` to `NO_PROXY`. |
+| `Voice STT: Disabled` or `Voice TTS: Disabled` | Missing `ggml-base.en.bin`, `piper.exe`, or `.onnx` voice file | Verify `whisper_model_path`, `piper_exe_path`, and `piper_model_path` in `config.toml` (or GUI **Settings**). |
+| `No microphone / audio input device detected` | Microphone disconnected or disabled in Windows privacy settings | Check Windows **Settings → Privacy & security → Microphone** and ensure a default recording device is active. |
+
+---
+
+## Known Limitations
+
+- **Unencrypted SQLite Storage:** [arthur_memory.db](arthur_memory.db) stores conversation history, `remember_fact` entries, indexed file chunks, and `audit_log` rows as standard unencrypted SQLite tables on disk. Avoid saving sensitive passwords/secrets into `remember_fact`.
+- **GUI vs. CLI/Tray Wake-Word Parity:** The new desktop GUI (`gui`) supports Push-to-Talk (`Voice PTT`) and Piper TTS playback; hands-free always-listening wake-word detection (`"Hey Arthur"`) currently runs in `cli --listen` and `tray`.
+- **Plugin Isolation Boundary:** External plugins (`plugins/*/plugin.json`) run as JSON-over-stdio subprocesses with sanitized environment variables, confirmation gating, and execution timeouts (`1–60s`), rather than OS-level AppContainer/VM sandboxing.
+- **Small Model Tool-Calling Variance:** Compact 3B models (`qwen2.5:3b`) occasionally misformat complex nested tool arguments or omit inline `[1]` citations compared to 7B–8B models.
+- **Mock-Backed CI Evaluations:** Automated RAG and Agent evaluation tests in CI run deterministically against local mock HTTP servers so they don't require downloading multi-GB models in CI; live model benchmarks should be run locally against your chosen Ollama model.
+- **Windows-First Packaging:** Default `config.toml` paths, `.bat` launchers, and GitHub release artifacts target Windows 10/11 (`x86_64`). Linux and macOS users should build from source and adjust paths in `config.toml`.
 
 ---
 
